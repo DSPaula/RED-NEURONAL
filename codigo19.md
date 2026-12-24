@@ -1,25 +1,25 @@
+❯ 
 ❯ >....                                                                                                
-  manager/build.gradle \
-  ext/runtime/build.gradle \
-  ext/app/build.gradle
-do
-  if [ -f "$f" ]; then
-    printf '\n\n========== %s ==========\n' "$f"
-    nl -ba "$f"
-  else
-    printf '\n\n========== NO EXISTE: %s ==========\n' "$f"
+    printf '\n========== NO EXISTE: %s ==========\n' "$f"
   fi
 done
 
-printf '\n\n===== SERVICIOS Y PRUEBAS RELACIONADOS =====\n'
-rg -n 'AccessibilityService|AdbPairing|ADB_PAIRING_REQUIRED|CERTIFICATE_UNKNOWN|SSLV3_ALERT|NetworkShizukuStartOperation|ShizukuRuntimeFactory' \
-  manager/src/main ext/src --glob '!**/build/**' 2>/dev/null || true
+printf '\n===== CLASES DE RUNTIME Y COMPOSITION =====\n'
+rg --files ext manager/src/main/java | rg \
+  '(ExtAppComposition|ShizukuRuntimeFactory|NetworkShizukuStartOperation|SocketAdbWirelessTlsTransportAuthenticator|AdbTransportAuthenticator|AdbOperationException|ShizukuStartOperation|PairingCodeProvider|WirelessPairing)' |
+while IFS= read -r f; do
+  printf '\n========== %s ==========\n' "$f"
+  nl -ba "$f"
+done
 
-printf '\n\n===== TESTS EXISTENTES =====\n'
-find ext manager/src/test manager/src/androidTest -type f \
-  \( -name '*Test*' -o -name '*test*' \) -print 2>/dev/null | sort
+printf '\n===== REFERENCIAS DE INTEGRACION Y TESTS =====\n'
+rg -n \
+  'NetworkShizukuStartOperation|ADB_PAIRING_REQUIRED|CERTIFICATE_UNKNOWN|SSLV3_ALERT|PairingCodeProvider|ManagerAdbIdentity|ExtAppComposition|getRuntime|AccessibilityService' \
+  ext manager/src/main manager/src/test manager/src/androidTest \
+  --glob '!**/build/**' 2>/dev/null || true
 
-===== ESTADO ACTUAL =====
+===== REPOSITORIO =====
+ext-experimental
  M .gitignore
  M api/api/src/main/java/rikka/shizuku/Shizuku.java
  M gradle.properties
@@ -61,6 +61,7 @@ find ext manager/src/test manager/src/androidTest -type f \
 ?? manager/src/main/res/drawable/ic_server_stop_24dp.xml
 ?? manager/src/main/res/xml/wireless_adb_unpair_accessibility.xml
 
+===== ARCHIVOS DE INTEGRACION =====
 
 ========== manager/src/main/AndroidManifest.xml ==========
      1	<?xml version="1.0" encoding="utf-8"?>
@@ -253,6 +254,59 @@ find ext manager/src/test manager/src/androidTest -type f \
    188	
    189	</manifest>
 
+========== manager/src/main/java/moe/shizuku/manager/ShizukuApplication.kt ==========
+     1	package moe.shizuku.manager
+     2	import dev.dspaula.ext.app.ExtAppComposition
+     3	import moe.shizuku.manager.adb.ManagerAdbIdentity
+     4	import androidx.work.Configuration
+     5	
+     6	import android.app.Application
+     7	import android.content.Context
+     8	import android.os.Build
+     9	import androidx.appcompat.app.AppCompatDelegate
+    10	import com.topjohnwu.superuser.Shell
+    11	import moe.shizuku.manager.ktx.logd
+    12	import org.lsposed.hiddenapibypass.HiddenApiBypass
+    13	import rikka.core.util.BuildUtils.atLeast30
+    14	import rikka.material.app.LocaleDelegate
+    15	
+    16	lateinit var application: ShizukuApplication
+    17	
+    18	class ShizukuApplication : Application(), Configuration.Provider {
+    19	
+    20	    override val workManagerConfiguration: Configuration
+    21	        get() = ExtAppComposition.createWorkManagerConfiguration(this)
+    22	
+    23	
+    24	    companion object {
+    25	
+    26	        init {
+    27	            logd("ShizukuApplication", "init")
+    28	
+    29	            Shell.setDefaultBuilder(Shell.Builder.create().setFlags(Shell.FLAG_REDIRECT_STDERR))
+    30	            if (Build.VERSION.SDK_INT >= 28) {
+    31	                HiddenApiBypass.setHiddenApiExemptions("")
+    32	            }
+    33	            if (atLeast30) {
+    34	                System.loadLibrary("adb")
+    35	            }
+    36	        }
+    37	    }
+    38	
+    39	    private fun init(context: Context?) {
+    40	        ShizukuSettings.initialize(context)
+    41	        LocaleDelegate.defaultLocale = ShizukuSettings.getLocale()
+    42	        AppCompatDelegate.setDefaultNightMode(ShizukuSettings.getNightMode())
+    43	    }
+    44	
+    45	    override fun onCreate() {
+    46	        super.onCreate()
+    47	        application = this
+    48	        init(this)
+    49	        ExtAppComposition.getInstance(this).initialize(ManagerAdbIdentity.key)
+    50	    }
+    51	
+    52	}
 
 ========== manager/src/main/java/moe/shizuku/manager/adb/AdbKey.kt ==========
      1	package moe.shizuku.manager.adb
@@ -664,71 +718,6 @@ find ext manager/src/test manager/src/androidTest -type f \
    407	    }
    408	}
 
-
-========== manager/src/main/java/moe/shizuku/manager/adb/AdbException.kt ==========
-     1	package moe.shizuku.manager.adb
-     2	
-     3	@Suppress("NOTHING_TO_INLINE")
-     4	inline fun adbError(message: Any): Nothing = throw AdbException(message.toString())
-     5	
-     6	open class AdbException : Exception {
-     7	
-     8	    constructor(message: String, cause: Throwable?) : super(message, cause)
-     9	    constructor(message: String) : super(message)
-    10	    constructor(cause: Throwable) : super(cause)
-    11	    constructor()
-    12	}
-    13	
-    14	class AdbInvalidPairingCodeException : AdbException()
-    15	
-    16	class AdbPairingProtocolException : AdbException()
-    17	
-    18	class AdbKeyException(cause: Throwable) : AdbException(cause)
-
-
-========== manager/src/main/java/moe/shizuku/manager/adb/AdbPairingState.kt ==========
-     1	package moe.shizuku.manager.adb
-     2	
-     3	import moe.shizuku.manager.ShizukuSettings
-     4	
-     5	/**
-     6	 * UI-only pairing indicator. Does not modify ADB keys or system authorization.
-     7	 */
-     8	object AdbPairingState {
-     9	
-    10	    const val KEY_PAIRED = "adb_pairing_visual_paired"
-    11	
-    12	    fun isPaired(): Boolean =
-    13	        ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
-    14	
-    15	    fun setPaired(paired: Boolean) {
-    16	        ShizukuSettings.getPreferences()
-    17	            .edit()
-    18	            .putBoolean(KEY_PAIRED, paired)
-    19	            .apply()
-    20	    }
-    21	}
-
-
-========== manager/src/main/java/moe/shizuku/manager/adb/ManagerAdbIdentity.kt ==========
-     1	package moe.shizuku.manager.adb
-     2	
-     3	import moe.shizuku.manager.ShizukuSettings
-     4	
-     5	/**
-     6	 * Canonical Manager ADB identity.
-     7	 * Uses the existing Manager preferences and Android Keystore alias.
-     8	 */
-     9	object ManagerAdbIdentity {
-    10	    val key: AdbKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-    11	        AdbKey(
-    12	            PreferenceAdbKeyStore(ShizukuSettings.getPreferences()),
-    13	            "shizuku"
-    14	        )
-    15	    }
-    16	}
-
-
 ========== manager/src/main/java/moe/shizuku/manager/adb/AdbMdns.kt ==========
      1	package moe.shizuku.manager.adb
      2	
@@ -861,7 +850,6 @@ find ext manager/src/test manager/src/androidTest -type f \
    129	        const val TAG = "AdbMdns"
    130	    }
    131	}
-
 
 ========== manager/src/main/java/moe/shizuku/manager/adb/AdbPairingClient.kt ==========
      1	package moe.shizuku.manager.adb
@@ -1235,7 +1223,6 @@ find ext manager/src/test manager/src/androidTest -type f \
    369	        external fun available(): Boolean
    370	    }
    371	}
-
 
 ========== manager/src/main/java/moe/shizuku/manager/adb/AdbPairingService.kt ==========
      1	package moe.shizuku.manager.adb
@@ -1637,61 +1624,251 @@ find ext manager/src/test manager/src/androidTest -type f \
    397	    }
    398	}
 
+========== manager/src/main/java/moe/shizuku/manager/adb/AdbPairingState.kt ==========
+     1	package moe.shizuku.manager.adb
+     2	
+     3	import moe.shizuku.manager.ShizukuSettings
+     4	
+     5	/**
+     6	 * UI-only pairing indicator. Does not modify ADB keys or system authorization.
+     7	 */
+     8	object AdbPairingState {
+     9	
+    10	    const val KEY_PAIRED = "adb_pairing_visual_paired"
+    11	
+    12	    fun isPaired(): Boolean =
+    13	        ShizukuSettings.getPreferences().getBoolean(KEY_PAIRED, false)
+    14	
+    15	    fun setPaired(paired: Boolean) {
+    16	        ShizukuSettings.getPreferences()
+    17	            .edit()
+    18	            .putBoolean(KEY_PAIRED, paired)
+    19	            .apply()
+    20	    }
+    21	}
 
-========== manager/src/main/java/moe/shizuku/manager/ShizukuApplication.kt ==========
-     1	package moe.shizuku.manager
-     2	import dev.dspaula.ext.app.ExtAppComposition
-     3	import moe.shizuku.manager.adb.ManagerAdbIdentity
-     4	import androidx.work.Configuration
-     5	
-     6	import android.app.Application
-     7	import android.content.Context
-     8	import android.os.Build
-     9	import androidx.appcompat.app.AppCompatDelegate
-    10	import com.topjohnwu.superuser.Shell
-    11	import moe.shizuku.manager.ktx.logd
-    12	import org.lsposed.hiddenapibypass.HiddenApiBypass
-    13	import rikka.core.util.BuildUtils.atLeast30
-    14	import rikka.material.app.LocaleDelegate
-    15	
-    16	lateinit var application: ShizukuApplication
-    17	
-    18	class ShizukuApplication : Application(), Configuration.Provider {
-    19	
-    20	    override val workManagerConfiguration: Configuration
-    21	        get() = ExtAppComposition.createWorkManagerConfiguration(this)
-    22	
+========== manager/src/main/java/moe/shizuku/manager/adb/ManagerAdbIdentity.kt ==========
+     1	package moe.shizuku.manager.adb
+     2	
+     3	import moe.shizuku.manager.ShizukuSettings
+     4	
+     5	/**
+     6	 * Canonical Manager ADB identity.
+     7	 * Uses the existing Manager preferences and Android Keystore alias.
+     8	 */
+     9	object ManagerAdbIdentity {
+    10	    val key: AdbKey by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    11	        AdbKey(
+    12	            PreferenceAdbKeyStore(ShizukuSettings.getPreferences()),
+    13	            "shizuku"
+    14	        )
+    15	    }
+    16	}
+
+========== manager/src/main/java/moe/shizuku/manager/adb/WirelessAdbUnpairAccessibilityService.kt ==========
+     1	package moe.shizuku.manager.adb
+     2	
+     3	import android.accessibilityservice.AccessibilityService
+     4	import android.accessibilityservice.GestureDescription
+     5	import android.content.ComponentName
+     6	import android.content.Context
+     7	import android.graphics.Path
+     8	import android.graphics.Rect
+     9	import android.os.Handler
+    10	import android.os.Looper
+    11	import android.provider.Settings
+    12	import android.view.accessibility.AccessibilityEvent
+    13	import android.view.accessibility.AccessibilityNodeInfo
+    14	
+    15	/**
+    16	 * Opens the details of the paired device named "shizuku".
+    17	 * The user completes the Forget action manually.
+    18	 */
+    19	class WirelessAdbUnpairAccessibilityService : AccessibilityService() {
+    20	
+    21	    private val handler = Handler(Looper.getMainLooper())
+    22	    private var lastHandledRequestId = 0L
     23	
-    24	    companion object {
-    25	
-    26	        init {
-    27	            logd("ShizukuApplication", "init")
-    28	
-    29	            Shell.setDefaultBuilder(Shell.Builder.create().setFlags(Shell.FLAG_REDIRECT_STDERR))
-    30	            if (Build.VERSION.SDK_INT >= 28) {
-    31	                HiddenApiBypass.setHiddenApiExemptions("")
-    32	            }
-    33	            if (atLeast30) {
-    34	                System.loadLibrary("adb")
-    35	            }
-    36	        }
-    37	    }
-    38	
-    39	    private fun init(context: Context?) {
-    40	        ShizukuSettings.initialize(context)
-    41	        LocaleDelegate.defaultLocale = ShizukuSettings.getLocale()
-    42	        AppCompatDelegate.setDefaultNightMode(ShizukuSettings.getNightMode())
-    43	    }
-    44	
-    45	    override fun onCreate() {
-    46	        super.onCreate()
-    47	        application = this
-    48	        init(this)
-    49	        ExtAppComposition.getInstance(this).initialize(ManagerAdbIdentity.key)
-    50	    }
-    51	
-    52	}
+    24	    private val scan = Runnable {
+    25	        val requestId = pendingNavigationRequest(this)
+    26	            ?: return@Runnable
+    27	
+    28	        if (requestId <= lastHandledRequestId) return@Runnable
+    29	
+    30	        val root = runCatching { rootInActiveWindow }.getOrNull()
+    31	            ?: return@Runnable
+    32	
+    33	        if (root.packageName?.toString() != SETTINGS_PACKAGE) {
+    34	            return@Runnable
+    35	        }
+    36	
+    37	        // Keep the original direct-page detection.
+    38	        if (!hasExact(root, WIRELESS_TITLE) ||
+    39	            !hasExact(root, PAIRED_TITLE)
+    40	        ) {
+    41	            return@Runnable
+    42	        }
+    43	
+    44	        val device = findExact(root, DEVICE_NAME)
+    45	            ?: return@Runnable
+    46	
+    47	        if (tapRow(device)) {
+    48	            lastHandledRequestId = requestId
+    49	            cancelNavigation(this, requestId)
+    50	            android.util.Log.i(
+    51	                TAG,
+    52	                "Opened paired device details; request=$requestId"
+    53	            )
+    54	        }
+    55	    }
+    56	
+    57	    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    58	        if (event == null) return
+    59	        val requestId = pendingNavigationRequest(this) ?: return
+    60	        if (requestId <= lastHandledRequestId) return
+    61	        if (event.packageName?.toString() != SETTINGS_PACKAGE) return
+    62	
+    63	        handler.removeCallbacks(scan)
+    64	        handler.postDelayed(scan, SCAN_DELAY_MS)
+    65	    }
+    66	
+    67	    override fun onInterrupt() {
+    68	        handler.removeCallbacks(scan)
+    69	    }
+    70	
+    71	    override fun onDestroy() {
+    72	        handler.removeCallbacksAndMessages(null)
+    73	        super.onDestroy()
+    74	    }
+    75	
+    76	    private fun hasExact(
+    77	        node: AccessibilityNodeInfo,
+    78	        expected: String
+    79	    ): Boolean = findExact(node, expected) != null
+    80	
+    81	    private fun findExact(
+    82	        node: AccessibilityNodeInfo,
+    83	        expected: String
+    84	    ): AccessibilityNodeInfo? {
+    85	        if (!node.isVisibleToUser) return null
+    86	
+    87	        val text = node.text?.toString()?.trim()
+    88	        val description = node.contentDescription?.toString()?.trim()
+    89	
+    90	        if (text.equals(expected, ignoreCase = true) ||
+    91	            description.equals(expected, ignoreCase = true)
+    92	        ) {
+    93	            return node
+    94	        }
+    95	
+    96	        for (i in 0 until node.childCount) {
+    97	            val child = node.getChild(i) ?: continue
+    98	            findExact(child, expected)?.let { return it }
+    99	        }
+   100	        return null
+   101	    }
+   102	
+   103	    private fun tapRow(node: AccessibilityNodeInfo): Boolean {
+   104	        var row: AccessibilityNodeInfo? = node
+   105	        while (row != null && !row.isClickable) {
+   106	            row = row.parent
+   107	        }
+   108	
+   109	        val target = row ?: node
+   110	        val bounds = Rect()
+   111	        target.getBoundsInScreen(bounds)
+   112	        if (bounds.isEmpty) return false
+   113	
+   114	        val path = Path().apply {
+   115	            moveTo(bounds.exactCenterX(), bounds.exactCenterY())
+   116	        }
+   117	        val gesture = GestureDescription.Builder()
+   118	            .addStroke(
+   119	                GestureDescription.StrokeDescription(
+   120	                    path, 0, TAP_DURATION_MS
+   121	                )
+   122	            )
+   123	            .build()
+   124	
+   125	        return runCatching {
+   126	            dispatchGesture(gesture, null, null)
+   127	        }.getOrDefault(false)
+   128	    }
+   129	
+   130	    companion object {
+   131	        private const val TAG = "ShizukuWirelessAdb"
+   132	        private const val SETTINGS_PACKAGE = "com.android.settings"
+   133	        private const val WIRELESS_TITLE = "Wireless debugging"
+   134	        private const val PAIRED_TITLE = "Paired devices"
+   135	        private const val DEVICE_NAME = "shizuku"
+   136	        private const val PREFS = "wireless_adb_unpair_navigation"
+   137	        private const val REQUESTED = "requested_id"
+   138	        private const val SEQUENCE = "request_sequence"
+   139	        private const val SCAN_DELAY_MS = 300L
+   140	        private const val TAP_DURATION_MS = 60L
+   141	
+   142	        fun isEnabled(context: Context): Boolean {
+   143	            val enabled = Settings.Secure.getString(
+   144	                context.contentResolver,
+   145	                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+   146	            ) ?: return false
+   147	
+   148	            val expected = ComponentName(
+   149	                context,
+   150	                WirelessAdbUnpairAccessibilityService::class.java
+   151	            ).flattenToString()
+   152	
+   153	            return enabled.split(':').any {
+   154	                it.equals(expected, ignoreCase = true)
+   155	            }
+   156	        }
+   157	
+   158	        fun requestNavigation(context: Context): Long {
+   159	            val preferences =
+   160	                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+   161	            val previous = preferences.getLong(SEQUENCE, 0L)
+   162	            check(previous < Long.MAX_VALUE) {
+   163	                "Wireless ADB navigation request sequence exhausted"
+   164	            }
+   165	
+   166	            val requestId = previous + 1L
+   167	            preferences.edit()
+   168	                .putLong(SEQUENCE, requestId)
+   169	                .putLong(REQUESTED, requestId)
+   170	                .apply()
+   171	            return requestId
+   172	        }
+   173	
+   174	        fun cancelNavigation(context: Context, requestId: Long? = null) {
+   175	            val preferences =
+   176	                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+   177	            val currentRequest = preferences.getLong(REQUESTED, 0L)
+   178	            if (requestId == null || currentRequest == requestId) {
+   179	                preferences.edit().remove(REQUESTED).apply()
+   180	            }
+   181	        }
+   182	
+   183	        private fun pendingNavigationRequest(context: Context): Long? {
+   184	            val requestId = context
+   185	                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+   186	                .getLong(REQUESTED, 0L)
+   187	            return requestId.takeIf { it > 0L }
+   188	        }
+   189	    }
+   190	}
 
+========== manager/src/main/res/xml/wireless_adb_unpair_accessibility.xml ==========
+     1	<?xml version="1.0" encoding="utf-8"?>
+     2	<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+     3	    android:description="@string/wireless_adb_accessibility_description"
+     4	    android:packageNames="com.android.settings"
+     5	    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+     6	    android:accessibilityFeedbackType="feedbackGeneric"
+     7	    android:notificationTimeout="100"
+     8	    android:canRetrieveWindowContent="true"
+     9	    android:canPerformGestures="true" />
+
+===== CLASES DE RUNTIME Y COMPOSITION =====
 
 ========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperation.java ==========
      1	package dev.dspaula.ext.runtime.start;
@@ -1962,115 +2139,75 @@ find ext manager/src/test manager/src/androidTest -type f \
    266	    }
    267	}
 
-
-========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/ShizukuRuntimeFactory.java ==========
-     1	package dev.dspaula.ext.runtime;
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/CompositeAdbTransportAuthenticator.java ==========
+     1	package dev.dspaula.ext.runtime.start.adb;
      2	
-     3	import android.content.Context;
+     3	import androidx.annotation.NonNull;
+     4	
+     5	import java.util.Objects;
+     6	
+     7	import dev.dspaula.ext.features.network.NetworkTransportSelector;
+     8	
+     9	/** Routes each ADB candidate to the authenticator for its actual transport. */
+    10	public final class CompositeAdbTransportAuthenticator
+    11	        implements AdbTransportAuthenticator {
+    12	
+    13	    private final AdbTransportAuthenticator classic;
+    14	    private final AdbTransportAuthenticator wireless;
+    15	
+    16	    public CompositeAdbTransportAuthenticator(
+    17	            @NonNull AdbTransportAuthenticator classic,
+    18	            @NonNull AdbTransportAuthenticator wireless) {
+    19	        this.classic = Objects.requireNonNull(classic, "classic");
+    20	        this.wireless = Objects.requireNonNull(wireless, "wireless");
+    21	    }
+    22	
+    23	    @NonNull
+    24	    @Override
+    25	    public AuthenticatedAdbConnection authenticate(
+    26	            @NonNull NetworkTransportSelector.Candidate candidate,
+    27	            @NonNull android.os.CancellationSignal cancellationSignal)
+    28	            throws AdbOperationException {
+    29	
+    30	        Objects.requireNonNull(candidate, "candidate");
+    31	
+    32	        switch (candidate.getTransport()) {
+    33	            case TCP_CLASSIC:
+    34	                return classic.authenticate(candidate, cancellationSignal);
+    35	            case WIRELESS_TLS:
+    36	                return wireless.authenticate(candidate, cancellationSignal);
+    37	            default:
+    38	                throw new AdbOperationException(
+    39	                        "UNSUPPORTED_ADB_TRANSPORT",
+    40	                        "The selected ADB transport is not supported.",
+    41	                        false);
+    42	        }
+    43	    }
+    44	}
+
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/AdbTransportAuthenticator.java ==========
+     1	package dev.dspaula.ext.runtime.start.adb;
+     2	
+     3	import android.os.CancellationSignal;
      4	
      5	import androidx.annotation.NonNull;
      6	
-     7	import java.util.Objects;
+     7	import dev.dspaula.ext.features.network.NetworkTransportSelector;
      8	
-     9	import dev.dspaula.ext.features.network.AndroidNetworkAvailability;
-    10	import dev.dspaula.ext.features.network.AndroidNsdMdnsDiscovery;
-    11	import dev.dspaula.ext.features.network.NetworkTransportSelector;
-    12	import dev.dspaula.ext.features.network.SharedPreferencesNetworkPreferences;
-    13	import dev.dspaula.ext.features.network.SocketTcpEndpointProbe;
-    14	import dev.dspaula.ext.runtime.shizuku.ShizukuClient;
-    15	import dev.dspaula.ext.runtime.shizuku.ShizukuClientImpl;
-    16	import dev.dspaula.ext.runtime.start.NetworkShizukuStartOperation;
-    17	import dev.dspaula.ext.runtime.start.ShizukuStartOperation;
-    18	import dev.dspaula.ext.runtime.start.AndroidWirelessDebuggingPreparer;
-    19	import dev.dspaula.ext.runtime.start.adb.AdbOperationException;
-    20	import dev.dspaula.ext.runtime.start.adb.AdbTlsIdentity;
-    21	import dev.dspaula.ext.runtime.start.adb.AdbTransportAuthenticator;
-    22	import dev.dspaula.ext.runtime.start.adb.CompositeAdbTransportAuthenticator;
-    23	import dev.dspaula.ext.runtime.start.adb.DefaultAdbServerLauncher;
-    24	import dev.dspaula.ext.runtime.start.adb.SocketAdbTransportAuthenticator;
-    25	import dev.dspaula.ext.runtime.start.adb.SocketAdbWirelessTlsTransportAuthenticator;
-    26	
-    27	/**
-    28	 * Creates the production runtime graph for Shizuku startup.
-    29	 *
-    30	 * The TCP host is deliberately explicit; this factory does not guess a
-    31	 * loopback address, interface address or remote endpoint.
-    32	 */
-    33	public final class ShizukuRuntimeFactory {
-    34	
-    35	    private static final String NETWORK_PREFERENCES =
-    36	            SharedPreferencesNetworkPreferences.PREFERENCES_NAME;
-    37	
-    38	    private ShizukuRuntimeFactory() {
-    39	        throw new AssertionError("No instances");
-    40	    }
-    41	
-    42	    @NonNull
-    43	    public static ShizukuRuntime create(
-    44	            @NonNull Context context,
-    45	            @NonNull String tcpHost,
-    46	            @NonNull dev.dspaula.ext.runtime.start.adb.SharedAdbIdentity identity) {
-    47	
-    48	        Objects.requireNonNull(context, "context");
-    49	        Objects.requireNonNull(tcpHost, "tcpHost");
-    50	        Objects.requireNonNull(identity, "identity");
-    51	
-    52	        if (tcpHost.trim().isEmpty()) {
-    53	            throw new IllegalArgumentException("tcpHost must not be empty");
-    54	        }
-    55	
-    56	        Context applicationContext = context.getApplicationContext();
-    57	        if (applicationContext == null) {
-    58	            applicationContext = context;
-    59	        }
-    60	
-    61	        NetworkTransportSelector transportSelector =
-    62	                    new NetworkTransportSelector(
-    63	                            new SharedPreferencesNetworkPreferences(
-    64	                                    applicationContext.getSharedPreferences(
-    65	                                            NETWORK_PREFERENCES,
-    66	                                            Context.MODE_PRIVATE)),
-    67	                            new AndroidNetworkAvailability(applicationContext),
-    68	                            new SocketTcpEndpointProbe(),
-    69	                            new AndroidNsdMdnsDiscovery(applicationContext));
-    70	
-    71	        ShizukuClient shizukuClient = new ShizukuClientImpl();
-    72	
-    73	        AdbTransportAuthenticator classicAuthenticator =
-    74	                new SocketAdbTransportAuthenticator(identity);
-    75	
-    76	        AdbTransportAuthenticator wirelessAuthenticator;
-    77	        if (identity instanceof AdbTlsIdentity) {
-    78	            wirelessAuthenticator =
-    79	                    new SocketAdbWirelessTlsTransportAuthenticator(
-    80	                            (AdbTlsIdentity) identity);
-    81	        } else {
-    82	            wirelessAuthenticator = (candidate, signal) -> {
-    83	                throw new AdbOperationException(
-    84	                        "WIRELESS_TLS_IDENTITY_UNAVAILABLE",
-    85	                        "The configured ADB identity does not expose a Wireless TLS context.",
-    86	                        false);
-    87	            };
-    88	        }
-    89	
-    90	        AdbTransportAuthenticator authenticator =
-    91	                new CompositeAdbTransportAuthenticator(
-    92	                        classicAuthenticator,
-    93	                        wirelessAuthenticator);
-    94	
-    95	        ShizukuStartOperation startOperation =
-    96	                new NetworkShizukuStartOperation(
-    97	                        shizukuClient,
-    98	                        transportSelector,
-    99	                        authenticator,
-   100	                        new DefaultAdbServerLauncher(applicationContext),
-   101	                        tcpHost.trim(),
-   102	                        new AndroidWirelessDebuggingPreparer(applicationContext));
-   103	
-   104	        return new ShizukuRuntime(shizukuClient, startOperation);
-   105	    }
-   106	}
-
+     9	/**
+    10	 * Authenticates an ADB transport candidate.
+    11	 *
+    12	 * <p>Implementations must complete the actual ADB authentication handshake.
+    13	 * Endpoint reachability alone must never produce an authenticated connection.</p>
+    14	 */
+    15	public interface AdbTransportAuthenticator {
+    16	
+    17	    @NonNull
+    18	    AuthenticatedAdbConnection authenticate(
+    19	            @NonNull NetworkTransportSelector.Candidate candidate,
+    20	            @NonNull CancellationSignal cancellationSignal)
+    21	            throws AdbOperationException;
+    22	}
 
 ========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/SocketAdbWirelessTlsTransportAuthenticator.java ==========
      1	package dev.dspaula.ext.runtime.start.adb;
@@ -2355,6 +2492,1354 @@ find ext manager/src/test manager/src/androidTest -type f \
    280	    }
    281	}
 
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/SocketAdbTransportAuthenticator.java ==========
+     1	package dev.dspaula.ext.runtime.start.adb;
+     2	
+     3	import android.os.CancellationSignal;
+     4	
+     5	import androidx.annotation.NonNull;
+     6	
+     7	import java.io.IOException;
+     8	import java.net.InetSocketAddress;
+     9	import java.net.Socket;
+    10	import java.security.GeneralSecurityException;
+    11	import java.util.Objects;
+    12	
+    13	import dev.dspaula.ext.features.network.NetworkTransportSelector;
+    14	import dev.dspaula.ext.runtime.start.adb.protocol.AdbMessage;
+    15	import dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketReader;
+    16	import dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketWriter;
+    17	import dev.dspaula.ext.runtime.start.adb.protocol.AdbProtocol;
+    18	
+    19	/**
+    20	 * Performs the ADB classic TCP CNXN/AUTH handshake.
+    21	 *
+    22	 * Wireless TLS and A_STLS are deliberately not handled here.
+    23	 */
+    24	public final class SocketAdbTransportAuthenticator
+    25	        implements AdbTransportAuthenticator {
+    26	
+    27	    private static final int DEFAULT_CONNECT_TIMEOUT_MILLIS = 5_000;
+    28	    private static final int DEFAULT_READ_TIMEOUT_MILLIS = 30_000;
+    29	    private static final String HOST_BANNER = "host::";
+    30	
+    31	    private final SharedAdbIdentity identity;
+    32	    private final int connectTimeoutMillis;
+    33	    private final int readTimeoutMillis;
+    34	
+    35	    public SocketAdbTransportAuthenticator(@NonNull SharedAdbIdentity identity) {
+    36	        this(identity,
+    37	                DEFAULT_CONNECT_TIMEOUT_MILLIS,
+    38	                DEFAULT_READ_TIMEOUT_MILLIS);
+    39	    }
+    40	
+    41	    public SocketAdbTransportAuthenticator(
+    42	            @NonNull SharedAdbIdentity identity,
+    43	            int connectTimeoutMillis,
+    44	            int readTimeoutMillis) {
+    45	        this.identity = Objects.requireNonNull(identity, "identity");
+    46	        if (connectTimeoutMillis <= 0 || readTimeoutMillis <= 0) {
+    47	            throw new IllegalArgumentException("Socket timeouts must be positive");
+    48	        }
+    49	        this.connectTimeoutMillis = connectTimeoutMillis;
+    50	        this.readTimeoutMillis = readTimeoutMillis;
+    51	    }
+    52	
+    53	    @NonNull
+    54	    @Override
+    55	    public AuthenticatedAdbConnection authenticate(
+    56	            @NonNull NetworkTransportSelector.Candidate candidate,
+    57	            @NonNull CancellationSignal cancellationSignal)
+    58	            throws AdbOperationException {
+    59	
+    60	        Objects.requireNonNull(candidate, "candidate");
+    61	        Objects.requireNonNull(cancellationSignal, "cancellationSignal");
+    62	
+    63	        if (candidate.getTransport()
+    64	                != NetworkTransportSelector.Transport.TCP_CLASSIC) {
+    65	            throw new AdbOperationException(
+    66	                    "WIRELESS_TLS_NOT_IMPLEMENTED",
+    67	                    "This authenticator supports classic ADB TCP only.",
+    68	                    true);
+    69	        }
+    70	
+    71	        if (candidate.getHost().trim().isEmpty()
+    72	                || candidate.getPort() < 1
+    73	                || candidate.getPort() > 65535) {
+    74	            throw new AdbOperationException(
+    75	                    "INVALID_ADB_ENDPOINT",
+    76	                    "The ADB TCP endpoint is invalid.",
+    77	                    false);
+    78	        }
+    79	
+    80	        Socket socket = new Socket();
+    81	        CancellationSignal.OnCancelListener cancelListener = () -> {
+    82	            try {
+    83	                socket.close();
+    84	            } catch (IOException ignored) {
+    85	                // Cancellation must not propagate a checked socket exception.
+    86	            }
+    87	        };
+    88	        boolean authenticated = false;
+    89	
+    90	        try {
+    91	            cancellationSignal.throwIfCanceled();
+    92	            cancellationSignal.setOnCancelListener(cancelListener);
+    93	            cancellationSignal.throwIfCanceled();
+    94	
+    95	            socket.connect(
+    96	                    new InetSocketAddress(candidate.getHost(), candidate.getPort()),
+    97	                    connectTimeoutMillis);
+    98	            socket.setSoTimeout(readTimeoutMillis);
+    99	            socket.setTcpNoDelay(true);
+   100	
+   101	            AdbPacketReader reader = new AdbPacketReader(socket.getInputStream());
+   102	            AdbPacketWriter writer = new AdbPacketWriter(socket.getOutputStream());
+   103	
+   104	            writer.write(new AdbMessage(
+   105	                    AdbProtocol.A_CNXN,
+   106	                    AdbProtocol.A_VERSION,
+   107	                    AdbProtocol.A_MAXDATA,
+   108	                    HOST_BANNER));
+   109	
+   110	            AdbMessage response = readRequired(reader, cancellationSignal);
+   111	
+   112	            if (response.getCommand() == AdbProtocol.A_STLS) {
+   113	                throw protocolFailure(
+   114	                        "The endpoint requested A_STLS; classic TCP cannot accept a TLS upgrade.");
+   115	            }
+   116	
+   117	            if (response.getCommand() == AdbProtocol.A_CNXN) {
+   118	                int maxData = validateConnection(response);
+   119	                authenticated = true;
+   120	                return new SocketAuthenticatedAdbConnection(socket, maxData);
+   121	            }
+   122	
+   123	            requireAuthToken(response);
+   124	
+   125	            byte[] signature;
+   126	            try {
+   127	                signature = identity.signToken(response.getData());
+   128	            } catch (GeneralSecurityException exception) {
+   129	                throw new AdbOperationException(
+   130	                        "ADB_RSA_SIGNING_FAILED",
+   131	                        "The ADB challenge could not be signed.",
+   132	                        false,
+   133	                        exception);
+   134	            }
+   135	
+   136	            writer.write(new AdbMessage(
+   137	                    AdbProtocol.A_AUTH,
+   138	                    AdbProtocol.ADB_AUTH_SIGNATURE,
+   139	                    0,
+   140	                    signature));
+   141	
+   142	            response = readRequired(reader, cancellationSignal);
+   143	
+   144	            if (response.getCommand() == AdbProtocol.A_CNXN) {
+   145	                int maxData = validateConnection(response);
+   146	                authenticated = true;
+   147	                return new SocketAuthenticatedAdbConnection(socket, maxData);
+   148	            }
+   149	
+   150	            // A second TOKEN means the signature was not accepted. Send the
+   151	            // public key so Android can display its authorization prompt.
+   152	            requireAuthToken(response);
+   153	            writer.write(new AdbMessage(
+   154	                    AdbProtocol.A_AUTH,
+   155	                    AdbProtocol.ADB_AUTH_RSAPUBLICKEY,
+   156	                    0,
+   157	                    identity.publicKeyForAuthentication()));
+   158	
+   159	            response = readRequired(reader, cancellationSignal);
+   160	            if (response.getCommand() != AdbProtocol.A_CNXN) {
+   161	                if (response.getCommand() == AdbProtocol.A_STLS) {
+   162	                    throw protocolFailure(
+   163	                            "Unexpected A_STLS during classic ADB authentication.");
+   164	                }
+   165	                throw protocolFailure(
+   166	                        "The ADB peer did not confirm authentication with A_CNXN.");
+   167	            }
+   168	
+   169	            int maxData = validateConnection(response);
+   170	            authenticated = true;
+   171	            return new SocketAuthenticatedAdbConnection(socket, maxData);
+   172	
+   173	        } catch (android.os.OperationCanceledException exception) {
+   174	            throw new AdbOperationException(
+   175	                    "ADB_AUTHENTICATION_CANCELLED",
+   176	                    "ADB authentication was cancelled.",
+   177	                    true,
+   178	                    exception);
+   179	        } catch (AdbOperationException exception) {
+   180	            throw exception;
+   181	        } catch (IOException exception) {
+   182	            if (cancellationSignal.isCanceled()) {
+   183	                throw new AdbOperationException(
+   184	                        "ADB_AUTHENTICATION_CANCELLED",
+   185	                        "ADB authentication was cancelled.",
+   186	                        true,
+   187	                        exception);
+   188	            }
+   189	            throw new AdbOperationException(
+   190	                    "ADB_CONNECTION_FAILED",
+   191	                    "Could not establish or complete the ADB TCP connection.",
+   192	                    true,
+   193	                    exception);
+   194	        } finally {
+   195	            cancellationSignal.setOnCancelListener(null);
+   196	            if (!authenticated) {
+   197	                try {
+   198	                    socket.close();
+   199	                } catch (IOException ignored) {
+   200	                    // Preserve the authentication failure.
+   201	                }
+   202	            }
+   203	        }
+   204	    }
+   205	
+   206	    private static AdbMessage readRequired(
+   207	            AdbPacketReader reader,
+   208	            CancellationSignal cancellationSignal)
+   209	            throws IOException, AdbOperationException {
+   210	        cancellationSignal.throwIfCanceled();
+   211	        AdbMessage message = reader.read();
+   212	        cancellationSignal.throwIfCanceled();
+   213	        if (message == null) {
+   214	            throw new IOException("ADB peer closed the connection during handshake");
+   215	        }
+   216	        return message;
+   217	    }
+   218	
+   219	    private static void requireAuthToken(AdbMessage message)
+   220	            throws AdbOperationException {
+   221	        if (message.getCommand() != AdbProtocol.A_AUTH
+   222	                || message.getArg0() != AdbProtocol.ADB_AUTH_TOKEN
+   223	                || message.getDataLength() == 0) {
+   224	            throw protocolFailure(
+   225	                    "Expected an ADB AUTH TOKEN challenge from the peer.");
+   226	        }
+   227	    }
+   228	
+   229	    private static int validateConnection(AdbMessage message)
+   230	            throws AdbOperationException {
+   231	        if (message.getArg0() <= 0 || message.getArg1() <= 0) {
+   232	            throw protocolFailure("The ADB CNXN response contains invalid limits.");
+   233	        }
+   234	        return Math.min(message.getArg1(), AdbProtocol.A_MAXDATA);
+   235	    }
+   236	
+   237	    private static AdbOperationException protocolFailure(String message) {
+   238	        return new AdbOperationException(
+   239	                "ADB_PROTOCOL_ERROR",
+   240	                message,
+   241	                false);
+   242	    }
+   243	}
+
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/AdbOperationException.java ==========
+     1	package dev.dspaula.ext.runtime.start.adb;
+     2	
+     3	/**
+     4	 * Describes an ADB authentication or server-launch failure.
+     5	 */
+     6	public final class AdbOperationException extends Exception {
+     7	
+     8	    private final String code;
+     9	    private final boolean retryable;
+    10	
+    11	    public AdbOperationException(
+    12	            String code,
+    13	            String message,
+    14	            boolean retryable) {
+    15	        super(message);
+    16	        if (code == null || code.trim().isEmpty()) {
+    17	            throw new IllegalArgumentException("code must not be empty");
+    18	        }
+    19	        if (message == null || message.trim().isEmpty()) {
+    20	            throw new IllegalArgumentException("message must not be empty");
+    21	        }
+    22	        this.code = code.trim();
+    23	        this.retryable = retryable;
+    24	    }
+    25	
+    26	    public AdbOperationException(
+    27	            String code,
+    28	            String message,
+    29	            boolean retryable,
+    30	            Throwable cause) {
+    31	        super(message, cause);
+    32	        if (code == null || code.trim().isEmpty()) {
+    33	            throw new IllegalArgumentException("code must not be empty");
+    34	        }
+    35	        if (message == null || message.trim().isEmpty()) {
+    36	            throw new IllegalArgumentException("message must not be empty");
+    37	        }
+    38	        this.code = code.trim();
+    39	        this.retryable = retryable;
+    40	    }
+    41	
+    42	    public String getCode() {
+    43	        return code;
+    44	    }
+    45	
+    46	    public boolean isRetryable() {
+    47	        return retryable;
+    48	    }
+    49	}
+
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/ShizukuStartOperation.java ==========
+     1	package dev.dspaula.ext.runtime.start;
+     2	
+     3	import android.os.CancellationSignal;
+     4	
+     5	import androidx.annotation.NonNull;
+     6	
+     7	import dev.dspaula.ext.core.start.StartResult;
+     8	
+     9	/**
+    10	 * Shared contract for executing a complete Shizuku server start operation.
+    11	 *
+    12	 * <p>The operation checks the current Binder state, evaluates compatibility
+    13	 * and transport requirements, establishes an authenticated ADB connection,
+    14	 * performs Wireless pairing when necessary, launches the server and confirms
+    15	 * that its Binder becomes available.</p>
+    16	 *
+    17	 * <p>This is the common execution primitive for features that need to request
+    18	 * a server start, including Autostart, Watchdog recovery and Automation.
+    19	 * Those features retain ownership of their own triggers, policies,
+    20	 * scheduling, limits and user preferences. They must invoke this operation
+    21	 * rather than implement competing server-launch sequences.</p>
+    22	 *
+    23	 * <p>Network configuration and transport policy are consumed by the start
+    24	 * implementation but are not owned or changed by this operation. When TCP
+    25	 * mode is enabled, the last successfully authenticated TCP port may be tried
+    26	 * after checking that its listener is still available and authenticating the
+    27	 * connection again. A remembered port must never enable TCP or create a
+    28	 * listener. If TCP is disabled, unavailable or authentication fails, the
+    29	 * implementation proceeds to Wireless discovery.</p>
+    30	 *
+    31	 * <p>Wireless connections reuse the persisted shared RSA identity. Pairing
+    32	 * is performed only when that identity is absent, unusable or rejected.
+    33	 * The runtime obtains the pairing code through PairingCodeProvider; the
+    34	 * application may provide automatic AccessibilityService capture or manual
+    35	 * entry as a fallback. Runtime must not depend directly on the service or UI,
+    36	 * open the system pairing screen, or grant accessibility permission.</p>
+    37	 *
+    38	 * <p>The operation does not own Autostart, Network, Watchdog or Automation
+    39	 * policies, and does not perform update checks, downloads or installation.
+    40	 * Compatibility checks required to execute a start belong to this operation;
+    41	 * device-specific feature policy remains with the Compatibility feature.</p>
+    42	 *
+    43	 * <p>Implementations must use bounded timeouts and observe cancellation
+    44	 * throughout the sequence. A temporarily unavailable pairing-code provider
+    45	 * or pairing-code timeout must produce RETRYABLE_FAILURE with an appropriate
+    46	 * OperationError, such as PAIRING_CODE_UNAVAILABLE. Explicit cancellation
+    47	 * must return CANCELLED. A pending pairing interaction is not by itself a
+    48	 * permanent failure.</p>
+    49	 *
+    50	 * <p>When using the shared ShizukuClient, implementations must register
+    51	 * their state listener, re-check the current state after registration to
+    52	 * avoid missing a Binder event, and remove the listener when the operation
+    53	 * ends. They must not close the shared client.</p>
+    54	 *
+    55	 * <p>The operation executes synchronously on the calling worker thread.
+    56	 * It must not perform unbounded waits or return a null result.</p>
+    57	 */
+    58	public interface ShizukuStartOperation {
+    59	
+    60	    /**
+    61	     * Executes the complete start operation.
+    62	     *
+    63	     * @param cancellationSignal non-null signal used to request cancellation
+    64	     * @return non-null outcome of the operation
+    65	     */
+    66	    @NonNull
+    67	    StartResult execute(@NonNull CancellationSignal cancellationSignal);
+    68	}
+
+========== ext/runtime/src/main/java/dev/dspaula/ext/runtime/ShizukuRuntimeFactory.java ==========
+     1	package dev.dspaula.ext.runtime;
+     2	
+     3	import android.content.Context;
+     4	
+     5	import androidx.annotation.NonNull;
+     6	
+     7	import java.util.Objects;
+     8	
+     9	import dev.dspaula.ext.features.network.AndroidNetworkAvailability;
+    10	import dev.dspaula.ext.features.network.AndroidNsdMdnsDiscovery;
+    11	import dev.dspaula.ext.features.network.NetworkTransportSelector;
+    12	import dev.dspaula.ext.features.network.SharedPreferencesNetworkPreferences;
+    13	import dev.dspaula.ext.features.network.SocketTcpEndpointProbe;
+    14	import dev.dspaula.ext.runtime.shizuku.ShizukuClient;
+    15	import dev.dspaula.ext.runtime.shizuku.ShizukuClientImpl;
+    16	import dev.dspaula.ext.runtime.start.NetworkShizukuStartOperation;
+    17	import dev.dspaula.ext.runtime.start.ShizukuStartOperation;
+    18	import dev.dspaula.ext.runtime.start.AndroidWirelessDebuggingPreparer;
+    19	import dev.dspaula.ext.runtime.start.adb.AdbOperationException;
+    20	import dev.dspaula.ext.runtime.start.adb.AdbTlsIdentity;
+    21	import dev.dspaula.ext.runtime.start.adb.AdbTransportAuthenticator;
+    22	import dev.dspaula.ext.runtime.start.adb.CompositeAdbTransportAuthenticator;
+    23	import dev.dspaula.ext.runtime.start.adb.DefaultAdbServerLauncher;
+    24	import dev.dspaula.ext.runtime.start.adb.SocketAdbTransportAuthenticator;
+    25	import dev.dspaula.ext.runtime.start.adb.SocketAdbWirelessTlsTransportAuthenticator;
+    26	
+    27	/**
+    28	 * Creates the production runtime graph for Shizuku startup.
+    29	 *
+    30	 * The TCP host is deliberately explicit; this factory does not guess a
+    31	 * loopback address, interface address or remote endpoint.
+    32	 */
+    33	public final class ShizukuRuntimeFactory {
+    34	
+    35	    private static final String NETWORK_PREFERENCES =
+    36	            SharedPreferencesNetworkPreferences.PREFERENCES_NAME;
+    37	
+    38	    private ShizukuRuntimeFactory() {
+    39	        throw new AssertionError("No instances");
+    40	    }
+    41	
+    42	    @NonNull
+    43	    public static ShizukuRuntime create(
+    44	            @NonNull Context context,
+    45	            @NonNull String tcpHost,
+    46	            @NonNull dev.dspaula.ext.runtime.start.adb.SharedAdbIdentity identity) {
+    47	
+    48	        Objects.requireNonNull(context, "context");
+    49	        Objects.requireNonNull(tcpHost, "tcpHost");
+    50	        Objects.requireNonNull(identity, "identity");
+    51	
+    52	        if (tcpHost.trim().isEmpty()) {
+    53	            throw new IllegalArgumentException("tcpHost must not be empty");
+    54	        }
+    55	
+    56	        Context applicationContext = context.getApplicationContext();
+    57	        if (applicationContext == null) {
+    58	            applicationContext = context;
+    59	        }
+    60	
+    61	        NetworkTransportSelector transportSelector =
+    62	                    new NetworkTransportSelector(
+    63	                            new SharedPreferencesNetworkPreferences(
+    64	                                    applicationContext.getSharedPreferences(
+    65	                                            NETWORK_PREFERENCES,
+    66	                                            Context.MODE_PRIVATE)),
+    67	                            new AndroidNetworkAvailability(applicationContext),
+    68	                            new SocketTcpEndpointProbe(),
+    69	                            new AndroidNsdMdnsDiscovery(applicationContext));
+    70	
+    71	        ShizukuClient shizukuClient = new ShizukuClientImpl();
+    72	
+    73	        AdbTransportAuthenticator classicAuthenticator =
+    74	                new SocketAdbTransportAuthenticator(identity);
+    75	
+    76	        AdbTransportAuthenticator wirelessAuthenticator;
+    77	        if (identity instanceof AdbTlsIdentity) {
+    78	            wirelessAuthenticator =
+    79	                    new SocketAdbWirelessTlsTransportAuthenticator(
+    80	                            (AdbTlsIdentity) identity);
+    81	        } else {
+    82	            wirelessAuthenticator = (candidate, signal) -> {
+    83	                throw new AdbOperationException(
+    84	                        "WIRELESS_TLS_IDENTITY_UNAVAILABLE",
+    85	                        "The configured ADB identity does not expose a Wireless TLS context.",
+    86	                        false);
+    87	            };
+    88	        }
+    89	
+    90	        AdbTransportAuthenticator authenticator =
+    91	                new CompositeAdbTransportAuthenticator(
+    92	                        classicAuthenticator,
+    93	                        wirelessAuthenticator);
+    94	
+    95	        ShizukuStartOperation startOperation =
+    96	                new NetworkShizukuStartOperation(
+    97	                        shizukuClient,
+    98	                        transportSelector,
+    99	                        authenticator,
+   100	                        new DefaultAdbServerLauncher(applicationContext),
+   101	                        tcpHost.trim(),
+   102	                        new AndroidWirelessDebuggingPreparer(applicationContext));
+   103	
+   104	        return new ShizukuRuntime(shizukuClient, startOperation);
+   105	    }
+   106	}
+
+========== ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/SocketAdbTransportAuthenticatorTest.java ==========
+     1	package dev.dspaula.ext.runtime.start.adb;
+     2	
+     3	import static org.junit.Assert.assertArrayEquals;
+     4	import static org.junit.Assert.assertEquals;
+     5	import static org.junit.Assert.assertNotNull;
+     6	import static org.junit.Assert.assertTrue;
+     7	
+     8	import android.os.CancellationSignal;
+     9	
+    10	import dev.dspaula.ext.features.network.NetworkTransportSelector;
+    11	import dev.dspaula.ext.runtime.start.adb.SharedAdbIdentity;
+    12	import dev.dspaula.ext.runtime.start.adb.identity.AdbPublicKeyEncoder;
+    13	import dev.dspaula.ext.runtime.start.adb.protocol.AdbMessage;
+    14	import dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketReader;
+    15	import dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketWriter;
+    16	import dev.dspaula.ext.runtime.start.adb.protocol.AdbProtocol;
+    17	
+    18	import java.net.ServerSocket;
+    19	import java.net.Socket;
+    20	import java.lang.reflect.Constructor;
+    21	import java.security.KeyPair;
+    22	import java.security.KeyPairGenerator;
+    23	import java.security.Signature;
+    24	import java.security.interfaces.RSAPublicKey;
+    25	import java.security.spec.RSAKeyGenParameterSpec;
+    26	
+    27	import org.junit.Test;
+    28	import org.junit.runner.RunWith;
+    29	import org.robolectric.RobolectricTestRunner;
+    30	import org.robolectric.annotation.Config;
+    31	
+    32	@RunWith(RobolectricTestRunner.class)
+    33	@Config(sdk = 35)
+    34	public class SocketAdbTransportAuthenticatorTest {
+    35	
+    36	    @Test
+    37	    public void authenticatesWhenRsaSignatureIsAccepted() throws Exception {
+    38	        TestIdentity identity = newIdentity();
+    39	        byte[] token = "adb-token-signature-path".getBytes("UTF-8");
+    40	
+    41	        try (ServerSocket server = new ServerSocket(0)) {
+    42	            Thread peer = new Thread(() -> {
+    43	                try (Socket socket = server.accept()) {
+    44	                    AdbPacketReader reader = new AdbPacketReader(socket.getInputStream());
+    45	                    AdbPacketWriter writer = new AdbPacketWriter(socket.getOutputStream());
+    46	
+    47	                    AdbMessage hello = reader.read();
+    48	                    assertEquals(AdbProtocol.A_CNXN, hello.getCommand());
+    49	                    assertEquals(AdbProtocol.A_VERSION, hello.getArg0());
+    50	
+    51	                    writer.write(new AdbMessage(
+    52	                            AdbProtocol.A_AUTH,
+    53	                            AdbProtocol.ADB_AUTH_TOKEN,
+    54	                            0,
+    55	                            token));
+    56	
+    57	                    AdbMessage auth = reader.read();
+    58	                    assertEquals(AdbProtocol.A_AUTH, auth.getCommand());
+    59	                    assertEquals(AdbProtocol.ADB_AUTH_SIGNATURE, auth.getArg0());
+    60	
+    61	                    Signature verifier = Signature.getInstance("SHA1withRSA");
+    62	                    verifier.initVerify(identity.getPublicKey());
+    63	                    verifier.update(token);
+    64	                    assertTrue(verifier.verify(auth.getData()));
+    65	
+    66	                    writer.write(connectionMessage());
+    67	                } catch (Exception exception) {
+    68	                    throw new AssertionError(exception);
+    69	                }
+    70	            });
+    71	            peer.start();
+    72	
+    73	            AuthenticatedAdbConnection connection = authenticator(identity)
+    74	                    .authenticate(candidate(server.getLocalPort()),
+    75	                            new CancellationSignal());
+    76	
+    77	            assertNotNull(connection);
+    78	            assertEquals(AdbProtocol.A_MAXDATA, connection.getMaxData());
+    79	            assertNotNull(connection.getInputStream());
+    80	            assertNotNull(connection.getOutputStream());
+    81	            connection.close();
+    82	            peer.join(5_000);
+    83	            assertTrue(!peer.isAlive());
+    84	        }
+    85	    }
+    86	
+    87	    @Test
+    88	    public void sendsPublicKeyAfterSignatureIsNotAccepted() throws Exception {
+    89	        TestIdentity identity = newIdentity();
+    90	        byte[] token = "adb-token-public-key-path".getBytes("UTF-8");
+    91	        byte[] expectedPublicKey = identity.publicKeyForAuthentication();
+    92	
+    93	        try (ServerSocket server = new ServerSocket(0)) {
+    94	            Thread peer = new Thread(() -> {
+    95	                try (Socket socket = server.accept()) {
+    96	                    AdbPacketReader reader = new AdbPacketReader(socket.getInputStream());
+    97	                    AdbPacketWriter writer = new AdbPacketWriter(socket.getOutputStream());
+    98	
+    99	                    assertEquals(AdbProtocol.A_CNXN, reader.read().getCommand());
+   100	                    writer.write(new AdbMessage(
+   101	                            AdbProtocol.A_AUTH,
+   102	                            AdbProtocol.ADB_AUTH_TOKEN,
+   103	                            0,
+   104	                            token));
+   105	
+   106	                    AdbMessage signature = reader.read();
+   107	                    assertEquals(AdbProtocol.ADB_AUTH_SIGNATURE, signature.getArg0());
+   108	
+   109	                    writer.write(new AdbMessage(
+   110	                            AdbProtocol.A_AUTH,
+   111	                            AdbProtocol.ADB_AUTH_TOKEN,
+   112	                            0,
+   113	                            token));
+   114	
+   115	                    AdbMessage publicKey = reader.read();
+   116	                    assertEquals(AdbProtocol.A_AUTH, publicKey.getCommand());
+   117	                    assertEquals(AdbProtocol.ADB_AUTH_RSAPUBLICKEY, publicKey.getArg0());
+   118	                    assertArrayEquals(expectedPublicKey, publicKey.getData());
+   119	
+   120	                    writer.write(connectionMessage());
+   121	                } catch (Exception exception) {
+   122	                    throw new AssertionError(exception);
+   123	                }
+   124	            });
+   125	            peer.start();
+   126	
+   127	            AuthenticatedAdbConnection connection = authenticator(identity)
+   128	                    .authenticate(candidate(server.getLocalPort()),
+   129	                            new CancellationSignal());
+   130	
+   131	            assertNotNull(connection);
+   132	            connection.close();
+   133	            peer.join(5_000);
+   134	            assertTrue(!peer.isAlive());
+   135	        }
+   136	    }
+   137	
+   138	    private static AdbMessage connectionMessage() {
+   139	        return new AdbMessage(
+   140	                AdbProtocol.A_CNXN,
+   141	                AdbProtocol.A_VERSION,
+   142	                AdbProtocol.A_MAXDATA,
+   143	                "device::");
+   144	    }
+   145	
+   146	    private static SocketAdbTransportAuthenticator authenticator(
+   147	            SharedAdbIdentity identity) {
+   148	        return new SocketAdbTransportAuthenticator(identity, 2_000, 5_000);
+   149	    }
+   150	
+   151	    private static NetworkTransportSelector.Candidate candidate(int port)
+   152	            throws Exception {
+   153	        Constructor<NetworkTransportSelector.Candidate> constructor =
+   154	                NetworkTransportSelector.Candidate.class.getDeclaredConstructor(
+   155	                        NetworkTransportSelector.Transport.class,
+   156	                        String.class,
+   157	                        int.class);
+   158	        constructor.setAccessible(true);
+   159	        return constructor.newInstance(
+   160	                NetworkTransportSelector.Transport.TCP_CLASSIC,
+   161	                "127.0.0.1",
+   162	                port);
+   163	    }
+   164	
+   165	    private static TestIdentity newIdentity() throws Exception {
+   166	        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+   167	        generator.initialize(new RSAKeyGenParameterSpec(
+   168	                2048,
+   169	                RSAKeyGenParameterSpec.F4));
+   170	        return new TestIdentity(generator.generateKeyPair());
+   171	    }
+   172	
+   173	    private static final class TestIdentity implements SharedAdbIdentity {
+   174	        private final KeyPair keyPair;
+   175	
+   176	        private TestIdentity(KeyPair keyPair) {
+   177	            this.keyPair = keyPair;
+   178	        }
+   179	
+   180	        @Override
+   181	        public byte[] signToken(byte[] token) throws java.security.GeneralSecurityException {
+   182	            Signature signer = Signature.getInstance("SHA1withRSA");
+   183	            signer.initSign(keyPair.getPrivate());
+   184	            signer.update(token);
+   185	            return signer.sign();
+   186	        }
+   187	
+   188	        @Override
+   189	        public byte[] publicKeyForAuthentication() {
+   190	            return AdbPublicKeyEncoder.encode(
+   191	                    (RSAPublicKey) keyPair.getPublic(),
+   192	                    "runtime-test");
+   193	        }
+   194	
+   195	        private RSAPublicKey getPublicKey() {
+   196	            return (RSAPublicKey) keyPair.getPublic();
+   197	        }
+   198	    }
+   199	}
+
+========== ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest.java ==========
+     1	package dev.dspaula.ext.runtime.start;
+     2	
+     3	import android.os.CancellationSignal;
+     4	
+     5	import androidx.annotation.NonNull;
+     6	
+     7	import org.junit.Test;
+     8	
+     9	import dev.dspaula.ext.core.start.StartResult;
+    10	
+    11	import static org.junit.Assert.assertSame;
+    12	
+    13	public class ShizukuStartOperationTest {
+    14	
+    15	    @Test
+    16	    public void implementationReceivesCancellationSignalAndReturnsItsResult() {
+    17	        CancellationSignal cancellationSignal = new CancellationSignal();
+    18	        StartResult expected = StartResult.started();
+    19	
+    20	        ShizukuStartOperation operation = new ShizukuStartOperation() {
+    21	            @Override
+    22	            public StartResult execute(
+    23	                    @NonNull CancellationSignal receivedSignal) {
+    24	                assertSame(cancellationSignal, receivedSignal);
+    25	                return expected;
+    26	            }
+    27	        };
+    28	
+    29	        assertSame(expected, operation.execute(cancellationSignal));
+    30	    }
+    31	}
+
+========== ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest.java ==========
+     1	package dev.dspaula.ext.runtime.start;
+     2	
+     3	import android.content.Context;
+     4	import android.content.ContextWrapper;
+     5	import android.content.pm.PackageManager;
+     6	import android.os.CancellationSignal;
+     7	
+     8	import org.junit.Test;
+     9	import org.junit.runner.RunWith;
+    10	import org.robolectric.RobolectricTestRunner;
+    11	import org.robolectric.annotation.Config;
+    12	
+    13	import java.io.ByteArrayInputStream;
+    14	import java.io.ByteArrayOutputStream;
+    15	import java.io.InputStream;
+    16	import java.io.OutputStream;
+    17	import java.util.Collections;
+    18	import java.util.List;
+    19	
+    20	import dev.dspaula.ext.core.start.StartResult;
+    21	import dev.dspaula.ext.features.network.AdbMdnsDiscovery;
+    22	import dev.dspaula.ext.features.network.AndroidNsdMdnsDiscovery;
+    23	import dev.dspaula.ext.features.network.NetworkAvailability;
+    24	import dev.dspaula.ext.features.network.NetworkPreferences;
+    25	import dev.dspaula.ext.features.network.NetworkTransportSelector;
+    26	import dev.dspaula.ext.features.network.TcpEndpointProbe;
+    27	import dev.dspaula.ext.runtime.shizuku.ShizukuClient;
+    28	import dev.dspaula.ext.runtime.shizuku.ShizukuState;
+    29	import dev.dspaula.ext.runtime.start.adb.AdbOperationException;
+    30	import dev.dspaula.ext.runtime.start.adb.AdbServerLauncher;
+    31	import dev.dspaula.ext.runtime.start.adb.AdbTransportAuthenticator;
+    32	import dev.dspaula.ext.runtime.start.adb.AuthenticatedAdbConnection;
+    33	
+    34	import static org.junit.Assert.*;
+    35	
+    36	@RunWith(RobolectricTestRunner.class)
+    37	@Config(sdk = 35)
+    38	public class NetworkShizukuStartOperationTest {
+    39	
+    40	    @Test
+    41	    public void tcpStartsShizukuWhenNsdIsUnavailable() {
+    42	        FakeClient client = new FakeClient();
+    43	        FakeConnection connection = new FakeConnection();
+    44	        FakeLauncher launcher = new FakeLauncher(client);
+    45	
+    46	        int[] persistedPort = {0};
+    47	        int[] authenticationCount = {0};
+    48	
+    49	        NetworkPreferences preferences = new NetworkPreferences() {
+    50	            @Override public boolean isTcpModeEnabled() { return true; }
+    51	            @Override public void setTcpModeEnabled(boolean enabled) { }
+    52	            @Override public int getLastAuthenticatedTcpPort() {
+    53	                return 37123;
+    54	            }
+    55	            @Override public void setLastAuthenticatedTcpPort(int port) {
+    56	                persistedPort[0] = port;
+    57	            }
+    58	            @Override public void clearLastAuthenticatedTcpPort() {
+    59	                persistedPort[0] = 0;
+    60	            }
+    61	        };
+    62	
+    63	        AndroidNsdMdnsDiscovery unavailableNsd =
+    64	                new AndroidNsdMdnsDiscovery(new ContextWithoutNsd());
+    65	
+    66	        NetworkTransportSelector selector = new NetworkTransportSelector(
+    67	                preferences,
+    68	                new NetworkAvailability() {
+    69	                    @Override public boolean isNetworkAvailable() {
+    70	                        return true;
+    71	                    }
+    72	                    @Override public boolean isWifiConnected() {
+    73	                        return true;
+    74	                    }
+    75	                    @Override public boolean isMulticastDiscoveryAvailable() {
+    76	                        return true;
+    77	                    }
+    78	                },
+    79	                (host, port, timeout, signal) -> {
+    80	                    assertEquals("127.0.0.1", host);
+    81	                    assertEquals(37123, port);
+    82	                    return true;
+    83	                },
+    84	                unavailableNsd);
+    85	
+    86	        NetworkShizukuStartOperation operation =
+    87	                new NetworkShizukuStartOperation(
+    88	                        client,
+    89	                        selector,
+    90	                        (candidate, signal) -> {
+    91	                            authenticationCount[0]++;
+    92	                            assertEquals(
+    93	                                    NetworkTransportSelector.Transport.TCP_CLASSIC,
+    94	                                    candidate.getTransport());
+    95	                            assertEquals("127.0.0.1", candidate.getHost());
+    96	                            assertEquals(37123, candidate.getPort());
+    97	                            return connection;
+    98	                        },
+    99	                        launcher,
+   100	                        "127.0.0.1");
+   101	
+   102	        StartResult result = operation.execute(new CancellationSignal());
+   103	
+   104	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   105	        assertEquals(1, authenticationCount[0]);
+   106	        assertEquals(1, launcher.launchCount);
+   107	        assertEquals(1, connection.closeCount);
+   108	        assertEquals(37123, persistedPort[0]);
+   109	        assertTrue(client.isBinderAlive());
+   110	        assertEquals(0, client.listenerCount());
+   111	    }
+   112	
+   113	    @Test
+   114	    public void returnsStructuredRetryableFailureWhenNoTransportIsAvailable() {
+   115	        FakeClient client = new FakeClient();
+   116	        FakeLauncher launcher = new FakeLauncher(client);
+   117	
+   118	        NetworkPreferences preferences = new NetworkPreferences() {
+   119	            @Override public boolean isTcpModeEnabled() { return false; }
+   120	            @Override public void setTcpModeEnabled(boolean enabled) { }
+   121	            @Override public int getLastAuthenticatedTcpPort() { return 37123; }
+   122	            @Override public void setLastAuthenticatedTcpPort(int port) { }
+   123	            @Override public void clearLastAuthenticatedTcpPort() { }
+   124	        };
+   125	
+   126	        AndroidNsdMdnsDiscovery unavailableNsd =
+   127	                new AndroidNsdMdnsDiscovery(new ContextWithoutNsd());
+   128	
+   129	        NetworkTransportSelector selector = new NetworkTransportSelector(
+   130	                preferences,
+   131	                new NetworkAvailability() {
+   132	                    @Override public boolean isNetworkAvailable() {
+   133	                        return true;
+   134	                    }
+   135	                    @Override public boolean isWifiConnected() {
+   136	                        return true;
+   137	                    }
+   138	                    @Override public boolean isMulticastDiscoveryAvailable() {
+   139	                        return true;
+   140	                    }
+   141	                },
+   142	                (host, port, timeout, signal) -> {
+   143	                    fail("TCP probe must not run when TCP mode is disabled");
+   144	                    return false;
+   145	                },
+   146	                unavailableNsd);
+   147	
+   148	        NetworkShizukuStartOperation operation =
+   149	                new NetworkShizukuStartOperation(
+   150	                        client,
+   151	                        selector,
+   152	                        (candidate, signal) -> {
+   153	                            fail("Authentication must not run without candidates");
+   154	                            return new FakeConnection();
+   155	                        },
+   156	                        launcher,
+   157	                        "127.0.0.1");
+   158	
+   159	        StartResult result = operation.execute(new CancellationSignal());
+   160	
+   161	        assertEquals(StartResult.Status.RETRYABLE_FAILURE, result.getStatus());
+   162	        assertNotNull(result.getError());
+   163	        assertEquals("NO_ADB_ENDPOINT", result.getError().getCode());
+   164	        assertEquals(0, launcher.launchCount);
+   165	        assertEquals(0, client.listenerCount());
+   166	    }
+   167	
+   168	    private static final class ContextWithoutNsd extends ContextWrapper {
+   169	
+   170	        ContextWithoutNsd() {
+   171	            super(null);
+   172	        }
+   173	
+   174	        @Override
+   175	        public Context getApplicationContext() {
+   176	            return this;
+   177	        }
+   178	
+   179	        @Override
+   180	        public Object getSystemService(String name) {
+   181	            return null;
+   182	        }
+   183	    }
+   184	
+   185	    @Test
+   186	    public void launchesAndConfirmsBinderThenClosesConnection() {
+   187	        FakeClient client = new FakeClient();
+   188	        FakeConnection connection = new FakeConnection();
+   189	        FakeLauncher launcher = new FakeLauncher(client);
+   190	
+   191	        NetworkShizukuStartOperation operation = createOperation(
+   192	                client,
+   193	                (candidate, signal) -> connection,
+   194	                launcher);
+   195	
+   196	        StartResult result = operation.execute(new CancellationSignal());
+   197	
+   198	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   199	        assertEquals(1, launcher.launchCount);
+   200	        assertEquals(1, connection.closeCount);
+   201	        assertTrue(client.isBinderAlive());
+   202	        assertEquals(0, client.listenerCount());
+   203	        assertEquals("launch", launcher.lastEvent);
+   204	    }
+   205	
+   206	    @Test
+   207	    public void alreadyRunningDoesNotAuthenticateOrLaunch() {
+   208	        FakeClient client = new FakeClient();
+   209	        client.binderAlive = true;
+   210	
+   211	        FakeConnection connection = new FakeConnection();
+   212	        FakeLauncher launcher = new FakeLauncher(client);
+   213	
+   214	        NetworkShizukuStartOperation operation = createOperation(
+   215	                client,
+   216	                (candidate, signal) -> {
+   217	                    fail("Authentication must not run when Binder is alive");
+   218	                    return connection;
+   219	                },
+   220	                launcher);
+   221	
+   222	        StartResult result = operation.execute(new CancellationSignal());
+   223	
+   224	        assertEquals(StartResult.Status.ALREADY_RUNNING, result.getStatus());
+   225	        assertEquals(0, launcher.launchCount);
+   226	        assertEquals(0, connection.closeCount);
+   227	    }
+   228	
+   229	    @Test
+   230	    public void authenticationFailureDoesNotLaunchOrPersistSuccessfulConnection() {
+   231	        FakeClient client = new FakeClient();
+   232	        FakeLauncher launcher = new FakeLauncher(client);
+   233	
+   234	        NetworkShizukuStartOperation operation = createOperation(
+   235	                client,
+   236	                (candidate, signal) -> {
+   237	                    throw new AdbOperationException(
+   238	                            "ADB_AUTH_FAILED", "Authentication rejected", true);
+   239	                },
+   240	                launcher);
+   241	
+   242	        StartResult result = operation.execute(new CancellationSignal());
+   243	
+   244	        assertEquals(StartResult.Status.RETRYABLE_FAILURE, result.getStatus());
+   245	        assertEquals("ADB_AUTH_FAILED", result.getError().getCode());
+   246	        assertEquals(0, launcher.launchCount);
+   247	    }
+   248	
+   249	    @Test
+   250	    public void cancelledOperationDoesNotStartClientOrAuthenticate() {
+   251	        FakeClient client = new FakeClient();
+   252	        FakeLauncher launcher = new FakeLauncher(client);
+   253	        CancellationSignal cancellation = new CancellationSignal();
+   254	        cancellation.cancel();
+   255	
+   256	        NetworkShizukuStartOperation operation = createOperation(
+   257	                client,
+   258	                (candidate, signal) -> {
+   259	                    fail("Authentication must not run after cancellation");
+   260	                    return new FakeConnection();
+   261	                },
+   262	                launcher);
+   263	
+   264	        StartResult result = operation.execute(cancellation);
+   265	
+   266	        assertEquals(StartResult.Status.CANCELLED, result.getStatus());
+   267	        assertFalse(client.started);
+   268	        assertEquals(0, launcher.launchCount);
+   269	    }
+   270	
+   271	    @Test
+   272	    public void launcherFailureClosesAuthenticatedConnection() {
+   273	        FakeClient client = new FakeClient();
+   274	        FakeConnection connection = new FakeConnection();
+   275	
+   276	        AdbServerLauncher failingLauncher = (authenticated, signal) -> {
+   277	            assertSame(connection, authenticated);
+   278	            throw new AdbOperationException(
+   279	                    "ADB_SERVER_LAUNCH_FAILED", "Shell launch failed", true);
+   280	        };
+   281	
+   282	        NetworkShizukuStartOperation operation = createOperation(
+   283	                client,
+   284	                (candidate, signal) -> connection,
+   285	                failingLauncher);
+   286	
+   287	        StartResult result = operation.execute(new CancellationSignal());
+   288	
+   289	        assertEquals(StartResult.Status.RETRYABLE_FAILURE, result.getStatus());
+   290	        assertEquals("ADB_SERVER_LAUNCH_FAILED", result.getError().getCode());
+   291	        assertEquals(1, connection.closeCount);
+   292	        assertFalse(client.isBinderAlive());
+   293	        assertEquals(0, client.listenerCount());
+   294	    }
+   295	
+   296	
+   297	    @Test
+   298	    public void tcpSuccessDoesNotPrepareOrDiscoverWireless() {
+   299	        FakeClient client = new FakeClient();
+   300	        FakeConnection connection = new FakeConnection();
+   301	        FakeLauncher launcher = new FakeLauncher(client);
+   302	        int[] prepareCount = {0};
+   303	        int[] discoveryCount = {0};
+   304	
+   305	        AdbMdnsDiscovery mdns = mdnsWithEndpoints(
+   306	                Collections.singletonList(
+   307	                        new AdbMdnsDiscovery.Endpoint("192.168.1.20", 37123)),
+   308	                () -> discoveryCount[0]++);
+   309	
+   310	        NetworkTransportSelector selector = createSelector(
+   311	                true, true, (host, port, timeout, signal) -> true, mdns);
+   312	
+   313	        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+   314	                client, selector,
+   315	                (candidate, signal) -> {
+   316	                    assertEquals(NetworkTransportSelector.Transport.TCP_CLASSIC,
+   317	                            candidate.getTransport());
+   318	                    return connection;
+   319	                },
+   320	                launcher, "127.0.0.1",
+   321	                signal -> prepareCount[0]++);
+   322	
+   323	        StartResult result = operation.execute(new CancellationSignal());
+   324	
+   325	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   326	        assertEquals(0, prepareCount[0]);
+   327	        assertEquals(0, discoveryCount[0]);
+   328	        assertEquals(1, launcher.launchCount);
+   329	        assertEquals(1, connection.closeCount);
+   330	    }
+   331	
+   332	    @Test
+   333	    public void tcpAuthenticationFailurePreparesThenFallsBackToWirelessTls() {
+   334	        FakeClient client = new FakeClient();
+   335	        FakeConnection connection = new FakeConnection();
+   336	        FakeLauncher launcher = new FakeLauncher(client);
+   337	        List<String> events = new java.util.ArrayList<>();
+   338	
+   339	        AdbMdnsDiscovery mdns = mdnsWithEndpoints(
+   340	                Collections.singletonList(
+   341	                        new AdbMdnsDiscovery.Endpoint("192.168.1.30", 45678)),
+   342	                () -> events.add("mdns"));
+   343	
+   344	        NetworkTransportSelector selector = createSelector(
+   345	                true, true, (host, port, timeout, signal) -> true, mdns);
+   346	
+   347	        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+   348	                client, selector,
+   349	                (candidate, signal) -> {
+   350	                    if (candidate.getTransport()
+   351	                            == NetworkTransportSelector.Transport.TCP_CLASSIC) {
+   352	                        events.add("tcp-auth");
+   353	                        throw new AdbOperationException(
+   354	                                "ADB_AUTH_FAILED", "TCP authentication rejected", true);
+   355	                    }
+   356	
+   357	                    events.add("wireless-auth");
+   358	                    assertEquals(NetworkTransportSelector.Transport.WIRELESS_TLS,
+   359	                            candidate.getTransport());
+   360	                    assertEquals("192.168.1.30", candidate.getHost());
+   361	                    assertEquals(45678, candidate.getPort());
+   362	                    return connection;
+   363	                },
+   364	                launcher, "127.0.0.1",
+   365	                signal -> events.add("prepare"));
+   366	
+   367	        StartResult result = operation.execute(new CancellationSignal());
+   368	
+   369	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   370	        assertEquals(4, events.size());
+   371	        assertEquals("tcp-auth", events.get(0));
+   372	        assertEquals("prepare", events.get(1));
+   373	        assertEquals("mdns", events.get(2));
+   374	        assertEquals("wireless-auth", events.get(3));
+   375	        assertEquals(1, launcher.launchCount);
+   376	        assertEquals(1, connection.closeCount);
+   377	    }
+   378	
+   379	    @Test
+   380	    public void unavailableLocalNetworkDoesNotPrepareOrDiscoverWireless() {
+   381	        FakeClient client = new FakeClient();
+   382	        FakeLauncher launcher = new FakeLauncher(client);
+   383	        int[] prepareCount = {0};
+   384	        int[] discoveryCount = {0};
+   385	
+   386	        NetworkTransportSelector selector = createSelector(
+   387	                false, false,
+   388	                (host, port, timeout, signal) -> {
+   389	                    fail("TCP probe must not run when TCP mode is disabled");
+   390	                    return false;
+   391	                },
+   392	                mdnsWithEndpoints(Collections.emptyList(),
+   393	                        () -> discoveryCount[0]++));
+   394	
+   395	        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+   396	                client, selector,
+   397	                (candidate, signal) -> {
+   398	                    fail("No candidate should be authenticated");
+   399	                    return new FakeConnection();
+   400	                },
+   401	                launcher, "127.0.0.1",
+   402	                signal -> prepareCount[0]++);
+   403	
+   404	        StartResult result = operation.execute(new CancellationSignal());
+   405	
+   406	        assertEquals(StartResult.Status.RETRYABLE_FAILURE, result.getStatus());
+   407	        assertEquals("NO_ADB_ENDPOINT", result.getError().getCode());
+   408	        assertEquals(0, prepareCount[0]);
+   409	        assertEquals(0, discoveryCount[0]);
+   410	        assertEquals(0, launcher.launchCount);
+   411	    }
+   412	
+   413	    @Test
+   414	    public void wirelessFallbackRunsWhenTcpHasNoCandidate() {
+   415	        FakeClient client = new FakeClient();
+   416	        FakeConnection connection = new FakeConnection();
+   417	        FakeLauncher launcher = new FakeLauncher(client);
+   418	        int[] prepareCount = {0};
+   419	        int[] authenticationCount = {0};
+   420	
+   421	        NetworkTransportSelector selector = createSelector(
+   422	                false, true,
+   423	                (host, port, timeout, signal) -> false,
+   424	                mdnsWithEndpoints(
+   425	                        Collections.singletonList(
+   426	                                new AdbMdnsDiscovery.Endpoint("192.168.1.40", 45679)),
+   427	                        () -> { }));
+   428	
+   429	        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+   430	                client, selector,
+   431	                (candidate, signal) -> {
+   432	                    authenticationCount[0]++;
+   433	                    assertEquals(NetworkTransportSelector.Transport.WIRELESS_TLS,
+   434	                            candidate.getTransport());
+   435	                    return connection;
+   436	                },
+   437	                launcher, "127.0.0.1",
+   438	                signal -> prepareCount[0]++);
+   439	
+   440	        StartResult result = operation.execute(new CancellationSignal());
+   441	
+   442	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   443	        assertEquals(1, prepareCount[0]);
+   444	        assertEquals(1, authenticationCount[0]);
+   445	        assertEquals(1, launcher.launchCount);
+   446	        assertEquals(1, connection.closeCount);
+   447	    }
+   448	
+   449	    @Test
+   450	    public void wirelessDiscoveryContinuesWhenPreparationFails() {
+   451	        FakeClient client = new FakeClient();
+   452	        FakeConnection connection = new FakeConnection();
+   453	        FakeLauncher launcher = new FakeLauncher(client);
+   454	        int[] discoveryCount = {0};
+   455	
+   456	        NetworkTransportSelector selector = createSelector(
+   457	                false, true,
+   458	                (host, port, timeout, signal) -> false,
+   459	                mdnsWithEndpoints(
+   460	                        Collections.singletonList(
+   461	                                new AdbMdnsDiscovery.Endpoint("192.168.1.50", 45680)),
+   462	                        () -> discoveryCount[0]++));
+   463	
+   464	        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+   465	                client, selector,
+   466	                (candidate, signal) -> {
+   467	                    assertEquals(NetworkTransportSelector.Transport.WIRELESS_TLS,
+   468	                            candidate.getTransport());
+   469	                    return connection;
+   470	                },
+   471	                launcher, "127.0.0.1",
+   472	                signal -> {
+   473	                    throw new AdbOperationException(
+   474	                            "ADB_WIFI_ENABLE_FAILED", "Could not enable Wireless", true);
+   475	                });
+   476	
+   477	        StartResult result = operation.execute(new CancellationSignal());
+   478	
+   479	        assertEquals(StartResult.Status.STARTED, result.getStatus());
+   480	        assertEquals(1, discoveryCount[0]);
+   481	        assertEquals(1, launcher.launchCount);
+   482	        assertEquals(1, connection.closeCount);
+   483	    }
+   484	
+   485	    private static NetworkTransportSelector createSelector(
+   486	            boolean tcpEnabled,
+   487	            boolean wirelessAvailable,
+   488	            TcpEndpointProbe probe,
+   489	            AdbMdnsDiscovery mdns) {
+   490	
+   491	        NetworkPreferences preferences = new NetworkPreferences() {
+   492	            @Override public boolean isTcpModeEnabled() { return tcpEnabled; }
+   493	            @Override public void setTcpModeEnabled(boolean enabled) { }
+   494	            @Override public int getLastAuthenticatedTcpPort() { return 37123; }
+   495	            @Override public void setLastAuthenticatedTcpPort(int port) { }
+   496	            @Override public void clearLastAuthenticatedTcpPort() { }
+   497	        };
+   498	
+   499	        NetworkAvailability availability = new NetworkAvailability() {
+   500	            @Override public boolean isNetworkAvailable() {
+   501	                return wirelessAvailable;
+   502	            }
+   503	            @Override public boolean isWifiConnected() {
+   504	                return wirelessAvailable;
+   505	            }
+   506	            @Override public boolean isMulticastDiscoveryAvailable() {
+   507	                return wirelessAvailable;
+   508	            }
+   509	        };
+   510	
+   511	        return new NetworkTransportSelector(preferences, availability, probe, mdns);
+   512	    }
+   513	
+   514	    private static AdbMdnsDiscovery mdnsWithEndpoints(
+   515	            List<AdbMdnsDiscovery.Endpoint> endpoints,
+   516	            Runnable onConnectionDiscovery) {
+   517	        return new AdbMdnsDiscovery() {
+   518	            @Override
+   519	            public List<Endpoint> discoverPairingEndpoints(CancellationSignal signal) {
+   520	                return Collections.emptyList();
+   521	            }
+   522	
+   523	            @Override
+   524	            public List<Endpoint> discoverConnectionEndpoints(CancellationSignal signal) {
+   525	                onConnectionDiscovery.run();
+   526	                return endpoints;
+   527	            }
+   528	        };
+   529	    }
+   530	
+   531	    private static NetworkShizukuStartOperation createOperation(
+   532	            FakeClient client,
+   533	            AdbTransportAuthenticator authenticator,
+   534	            AdbServerLauncher launcher) {
+   535	
+   536	        NetworkPreferences preferences = new NetworkPreferences() {
+   537	            @Override public boolean isTcpModeEnabled() { return true; }
+   538	            @Override public void setTcpModeEnabled(boolean enabled) { }
+   539	            @Override public int getLastAuthenticatedTcpPort() { return 37123; }
+   540	            @Override public void setLastAuthenticatedTcpPort(int port) { }
+   541	            @Override public void clearLastAuthenticatedTcpPort() { }
+   542	        };
+   543	
+   544	        NetworkAvailability availability = new NetworkAvailability() {
+   545	            @Override public boolean isNetworkAvailable() { return true; }
+   546	            @Override public boolean isWifiConnected() { return true; }
+   547	            @Override public boolean isMulticastDiscoveryAvailable() { return false; }
+   548	        };
+   549	
+   550	        TcpEndpointProbe probe = (host, port, timeout, signal) -> true;
+   551	
+   552	        AdbMdnsDiscovery mdns = new AdbMdnsDiscovery() {
+   553	            @Override
+   554	            public List<Endpoint> discoverPairingEndpoints(CancellationSignal signal) {
+   555	                return Collections.emptyList();
+   556	            }
+   557	
+   558	            @Override
+   559	            public List<Endpoint> discoverConnectionEndpoints(CancellationSignal signal) {
+   560	                return Collections.emptyList();
+   561	            }
+   562	        };
+   563	
+   564	        NetworkTransportSelector selector = new NetworkTransportSelector(
+   565	                preferences, availability, probe, mdns);
+   566	
+   567	        return new NetworkShizukuStartOperation(
+   568	                client, selector, authenticator, launcher, "127.0.0.1");
+   569	    }
+   570	
+   571	    private static final class FakeClient implements ShizukuClient {
+   572	        boolean started;
+   573	        boolean binderAlive;
+   574	        private ShizukuClient.Listener listener;
+   575	
+   576	        @Override public void start() { started = true; }
+   577	        @Override public ShizukuState getState() {
+   578	            return binderAlive ? ShizukuState.BINDER_ALIVE : ShizukuState.UNAVAILABLE;
+   579	        }
+   580	        @Override public boolean isBinderAlive() { return binderAlive; }
+   581	        @Override public int checkSelfPermission() { return PackageManager.PERMISSION_DENIED; }
+   582	        @Override public int getUid() { return -1; }
+   583	        @Override public int getVersion() { return -1; }
+   584	        @Override public void requestPermission(int requestCode) { }
+   585	        @Override public boolean shouldShowRequestPermissionRationale() { return false; }
+   586	
+   587	        @Override
+   588	        public void addListener(Listener listener) {
+   589	            this.listener = listener;
+   590	        }
+   591	
+   592	        @Override
+   593	        public boolean removeListener(Listener listener) {
+   594	            if (this.listener == listener) {
+   595	                this.listener = null;
+   596	                return true;
+   597	            }
+   598	            return false;
+   599	        }
+   600	
+   601	        int listenerCount() {
+   602	            return listener == null ? 0 : 1;
+   603	        }
+   604	
+   605	        @Override public void close() { }
+   606	    }
+   607	
+   608	    private static final class FakeConnection implements AuthenticatedAdbConnection {
+   609	        int closeCount;
+   610	
+   611	        @Override public InputStream getInputStream() {
+   612	            return new ByteArrayInputStream(new byte[0]);
+   613	        }
+   614	        @Override public OutputStream getOutputStream() {
+   615	            return new ByteArrayOutputStream();
+   616	        }
+   617	        @Override public int getMaxData() { return 4096; }
+   618	        @Override public void close() { closeCount++; }
+   619	    }
+   620	
+   621	    private static final class FakeLauncher implements AdbServerLauncher {
+   622	        final FakeClient client;
+   623	        int launchCount;
+   624	        String lastEvent;
+   625	
+   626	        FakeLauncher(FakeClient client) {
+   627	            this.client = client;
+   628	        }
+   629	
+   630	        @Override
+   631	        public void launch(
+   632	                AuthenticatedAdbConnection connection,
+   633	                CancellationSignal signal) {
+   634	            launchCount++;
+   635	            lastEvent = "launch";
+   636	            client.binderAlive = true;
+   637	        }
+   638	    }
+   639	}
 
 ========== ext/app/src/main/java/dev/dspaula/ext/app/ExtAppComposition.java ==========
      1	package dev.dspaula.ext.app;
@@ -2546,549 +4031,203 @@ find ext manager/src/test manager/src/androidTest -type f \
    187	    }
    188	}
 
-
-========== manager/build.gradle ==========
-     1	import java.nio.file.StandardCopyOption
-     2	import java.nio.file.Files
-     3	import java.nio.file.Paths
-     4	import com.android.build.gradle.internal.tasks.CompileArtProfileTask
-     5	
-     6	plugins {
-     7	    id('com.android.application')
-     8	    id('org.jetbrains.kotlin.android')
-     9	    id('dev.rikka.tools.refine')
-    10	    id('dev.rikka.tools.autoresconfig')
-    11	    id('dev.rikka.tools.materialthemebuilder')
-    12	}
-    13	
-    14	android {
-    15	    namespace = 'moe.shizuku.manager'
-    16	    defaultConfig {
-    17	        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-    18	        applicationId "moe.shizuku.privileged.api"
-    19	        versionCode rootProject.ext.versionCode
-    20	        versionName rootProject.ext.versionName
-    21	        externalNativeBuild {
-    22	            cmake {
-    23	                arguments '-DANDROID_STL=none'
-    24	            }
-    25	        }
-    26	    }
-    27	    buildFeatures {
-    28	        buildConfig = true
-    29	        viewBinding = true
-    30	        prefab = true
-    31	    }
-    32	    signingConfigs {
-    33	        sign
-    34	    }
-    35	    buildTypes {
-    36	        debug {
-    37	            signingConfig = signingConfigs.debug
-    38	        }
-    39	        release {
-    40	            signingConfig = signingConfigs.debug
-    41	            minifyEnabled = true
-    42	            shrinkResources = true
-    43	            vcsInfo.include = false
-    44	            proguardFiles 'proguard-rules.pro'
-    45	        }
-    46	    }
-    47	    externalNativeBuild {
-    48	        cmake {
-    49	            path 'src/main/jni/CMakeLists.txt'
-    50	            version = "3.31.0+"
-    51	        }
-    52	    }
-    53	    kotlinOptions {
-    54	        jvmTarget = "21"
-    55	    }
-    56	    packagingOptions {
-    57	        jniLibs {
-    58	            useLegacyPackaging = true
-    59	        }
-    60	        resources {
-    61	            excludes += ['**']
-    62	        }
-    63	    }
-    64	    dependenciesInfo {
-    65	        includeInApk = false
-    66	    }
-    67	    lint {
-    68	        checkReleaseBuilds = false
-    69	    }
-    70	}
-    71	
-    72	autoResConfig {
-    73	    generatedClassFullName = "rikka.shizuku.manager.ShizukuLocales"
-    74	    generateRes = false
-    75	    generatedArrayFirstItem = "SYSTEM"
-    76	    generateLocaleConfig = true
-    77	}
-    78	
-    79	materialThemeBuilder {
-    80	    themes {
-    81	        shizuku {
-    82	            primaryColor = "#3F51B5"
-    83	            lightThemeFormat = "Theme.Material3.Light.%s"
-    84	            lightThemeParent = "Theme.Material3.Light.Rikka"
-    85	            darkThemeFormat = "Theme.Material3.Dark.%s"
-    86	            darkThemeParent = "Theme.Material3.Dark.Rikka"
-    87	        }
-    88	    }
-    89	    generatePalette = true
-    90	    generateTextColors = true
-    91	}
-    92	
-    93	def aapt2 = Paths.get(
-    94	        android.sdkDirectory.path,
-    95	        'build-tools',
-    96	        android.buildToolsVersion,
-    97	        'aapt2'
-    98	)
-    99	
-   100	def zip = layout.buildDirectory.file(
-   101	        'intermediates/optimized_processed_res/release/optimizeReleaseResources/resources-release-optimize.ap_'
-   102	).get().asFile.toPath()
-   103	
-   104	def optimized = zip.resolveSibling("${zip.fileName}.opt")
-   105	
-   106	def collapseReleaseResourceNames = tasks.register(
-   107	        'collapseReleaseResourceNames',
-   108	        Exec
-   109	) {
-   110	    commandLine aapt2.toString(),
-   111	            'optimize',
-   112	            '--collapse-resource-names',
-   113	            '--resources-config-path', 'aapt2-resources.cfg',
-   114	            '-o', optimized.toString(),
-   115	            zip.toString()
-   116	
-   117	    ignoreExitValue = false
-   118	
-   119	    doLast {
-   120	        Files.move(
-   121	                optimized,
-   122	                zip,
-   123	                StandardCopyOption.REPLACE_EXISTING
-   124	        )
-   125	    }
-   126	}
-   127	
-   128	afterEvaluate {
-   129	    tasks.getByName('optimizeReleaseResources').finalizedBy(collapseReleaseResourceNames)
-   130	    tasks.getByName('preReleaseBuild').dependsOn(':shell:assembleRelease')
-   131	    tasks.getByName('preDebugBuild').dependsOn(':shell:assembleDebug')
-   132	}
-   133	
-   134	android.applicationVariants.configureEach { variant ->
-   135	    variant.outputs.configureEach {
-   136	        outputFileName = "shizuku-v${variant.versionName}-${variant.name}.apk"
-   137	
-   138	        variant.assembleProvider.get().doLast {
-   139	            def outDir = new File(rootDir, "out")
-   140	            def mappingDir = new File(outDir, "mapping").absolutePath
-   141	            def apkDir = new File(outDir, "apk").absolutePath
-   142	
-   143	            if (variant.getBuildType().isMinifyEnabled()) {
-   144	                copy {
-   145	                    from variant.mappingFileProvider.get()
-   146	                    into mappingDir
-   147	                    rename { String fileName -> "mapping-${variant.versionName}.txt" }
-   148	                }
-   149	                copy {
-   150	                    from outputFile
-   151	                    into apkDir
-   152	                }
-   153	            }
-   154	        }
-   155	    }
-   156	}
-   157	
-   158	tasks.withType(CompileArtProfileTask.class).configureEach {
-   159	    enabled = false
-   160	}
-   161	configurations.configureEach {
-   162	    exclude group: 'androidx.appcompat', module: 'appcompat'
-   163	    exclude group: 'androidx.profileinstaller', module: 'profileinstaller'
-   164	}
-   165	
-   166	dependencies {
-   167	    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-   168	    androidTestImplementation 'androidx.test:runner:1.6.2'
-   169	    implementation 'androidx.work:work-runtime:2.12.0'
-   170	    implementation project(':ext:app')
-   171	    implementation project(':ext:core')
-   172	    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
-   173	    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
-   174	
-   175	    implementation project(':server')
-   176	    implementation project(':rish')
-   177	    implementation project(':starter')
-   178	    implementation project(':api')
-   179	    implementation project(':provider')
-   180	
-   181	    implementation libs.hidden.compat
-   182	    compileOnly libs.hidden.stub
-   183	
-   184	    implementation 'androidx.browser:browser:1.8.0'
-   185	    implementation 'androidx.core:core-ktx:1.16.0'
-   186	    implementation 'androidx.fragment:fragment-ktx:1.8.7'
-   187	    implementation 'androidx.recyclerview:recyclerview:1.4.0'
-   188	    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.0'
-   189	    implementation 'androidx.lifecycle:lifecycle-livedata-ktx:2.9.0'
-   190	    implementation 'androidx.preference:preference-ktx:1.2.1'
-   191	
-   192	    implementation 'com.google.android.material:material:1.12.0'
-   193	
-   194	    implementation 'com.github.topjohnwu.libsu:core:6.0.0'
-   195	
-   196	    implementation 'dev.rikka.rikkax.appcompat:appcompat:1.6.1'
-   197	    implementation 'dev.rikka.rikkax.compatibility:compatibility:2.0.0'
-   198	    implementation 'dev.rikka.rikkax.core:core-ktx:1.4.1'
-   199	    implementation 'dev.rikka.rikkax.material:material:2.7.2'
-   200	    implementation 'dev.rikka.rikkax.material:material-preference:2.0.0'
-   201	    implementation 'dev.rikka.rikkax.html:html-ktx:1.1.2'
-   202	    implementation 'dev.rikka.rikkax.recyclerview:recyclerview-adapter:1.3.0'
-   203	    implementation 'dev.rikka.rikkax.recyclerview:recyclerview-ktx:1.3.2'
-   204	    implementation 'dev.rikka.rikkax.insets:insets:1.3.0'
-   205	    implementation 'dev.rikka.rikkax.layoutinflater:layoutinflater:1.3.0'
-   206	    implementation 'dev.rikka.rikkax.widget:borderview:1.1.0'
-   207	    implementation 'dev.rikka.rikkax.preference:simplemenu-preference:1.0.3'
-   208	    implementation 'dev.rikka.rikkax.lifecycle:lifecycle-resource-livedata:1.0.1'
-   209	    implementation 'dev.rikka.rikkax.lifecycle:lifecycle-shared-viewmodel:1.0.1'
-   210	    implementation 'dev.rikka.rikkax.lifecycle:lifecycle-viewmodel-lazy:2.0.0'
-   211	
-   212	    implementation 'io.github.vvb2060.ndk:boringssl:20250114'
-   213	    implementation 'org.lsposed.libcxx:libcxx:27.0.12077973'
-   214	
-   215	    implementation 'org.lsposed.hiddenapibypass:hiddenapibypass:6.1'
-   216	
-   217	    implementation 'org.bouncycastle:bcpkix-jdk18on:1.80'
-   218	
-   219	    implementation 'me.zhanghai.android.appiconloader:appiconloader:1.5.0'
-   220	}
-   221	
-   222	apply from: rootProject.file('signing.gradle')
-
-
-========== ext/runtime/build.gradle ==========
-     1	plugins {
-     2	    id 'com.android.library'
-     3	}
+========== ext/app/src/test/java/dev/dspaula/ext/app/ExtAppCompositionTest.java ==========
+     1	package dev.dspaula.ext.app;
+     2	
+     3	import android.content.Context;
      4	
-     5	apply from: rootProject.file('ext/ext-common.gradle')
+     5	import androidx.work.Configuration;
      6	
-     7	android {
-     8	    namespace = 'dev.dspaula.ext.runtime'
-     9	
-    10	    buildFeatures {
-    11	        buildConfig = false
-    12	    }
-    13	}
-    14	
-    15	dependencies {
-    16	    extAddDependency(project, extSuggestedImplementationConfig, project(':ext:core'))
-    17	    extAddDependency(project, extSuggestedImplementationConfig, project(':ext:network'))
-    18	    extAddDependency(project, extSuggestedImplementationConfig, project(':api'))
-    19	    extAddDependency(project, extSuggestedImplementationConfig, extLibs.annotation)
-    20	    extAddTestDependency(project, extLibs.junit)
-    21	    testImplementation 'org.robolectric:robolectric:4.15'
-    22	}
-
-
-========== ext/app/build.gradle ==========
-     1	plugins {
-     2	    id 'com.android.library'
-     3	}
-     4	
-     5	apply from: rootProject.file('ext/ext-common.gradle')
-     6	
-     7	android {
-     8	    namespace = 'dev.dspaula.ext.app'
-     9	
-    10	    buildFeatures {
-    11	        buildConfig = false
-    12	    }
-    13	}
-    14	
-    15	dependencies {
-    16	    api project(':ext:runtime')
-    17	    api project(':ext:autostart')
-    18	    extAddDependency(project, extSuggestedImplementationConfig, extLibs.annotation)
-    19	    extAddDependency(project, extSuggestedImplementationConfig, extLibs.workRuntime)
+     7	import org.junit.Test;
+     8	import org.junit.runner.RunWith;
+     9	import org.robolectric.RobolectricTestRunner;
+    10	import org.robolectric.RuntimeEnvironment;
+    11	import org.robolectric.annotation.Config;
+    12	
+    13	import static org.junit.Assert.assertNotNull;
+    14	import static org.junit.Assert.assertSame;
+    15	import static org.junit.Assert.assertThrows;
+    16	
+    17	@RunWith(RobolectricTestRunner.class)
+    18	@Config(sdk = 35)
+    19	public class ExtAppCompositionTest {
     20	
-    21	    extAddTestDependency(project, extLibs.junit)
-    22	    testImplementation 'org.robolectric:robolectric:4.18.1'
-    23	}
+    21	    @Test
+    22	    public void exposesConfigurationAndEnforcesInitializationContracts() {
+    23	        Context context = RuntimeEnvironment.getApplication();
+    24	
+    25	        ExtAppComposition first = ExtAppComposition.getInstance(context);
+    26	        ExtAppComposition second = ExtAppComposition.getInstance(context);
+    27	
+    28	        assertSame(first, second);
+    29	
+    30	        Configuration configuration =
+    31	                ExtAppComposition.createWorkManagerConfiguration(context);
+    32	
+    33	        assertNotNull(configuration);
+    34	        assertNotNull(configuration.getWorkerFactory());
+    35	
+    36	        assertThrows(
+    37	                IllegalStateException.class,
+    38	                first::getRuntime
+    39	        );
+    40	
+    41	        assertThrows(
+    42	                IllegalStateException.class,
+    43	                first::getAutostartController
+    44	        );
+    45	
+    46	        assertThrows(
+    47	                NullPointerException.class,
+    48	                () -> first.initialize(null)
+    49	        );
+    50	    }
+    51	}
 
+===== REFERENCIAS DE INTEGRACION Y TESTS =====
+manager/src/androidTest/java/moe/shizuku/manager/ExtAppInitializationTest.java
+10:import dev.dspaula.ext.app.ExtAppComposition;
+40:        ExtAppComposition composition =
+41:                ExtAppComposition.getInstance(application);
+43:        ShizukuRuntime runtime = composition.getRuntime();
+49:        assertSame(runtime, composition.getRuntime());
 
-===== SERVICIOS Y PRUEBAS RELACIONADOS =====
-manager/src/main/java/moe/shizuku/manager/adb/AdbException.kt
-16:class AdbPairingProtocolException : AdbException()
+ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperation.java
+21:public final class NetworkShizukuStartOperation implements ShizukuStartOperation {
+34:    public NetworkShizukuStartOperation(
+44:    public NetworkShizukuStartOperation(
 
-manager/src/main/java/moe/shizuku/manager/adb/AdbPairingTutorialActivity.kt
-18:import moe.shizuku.manager.databinding.AdbPairingTutorialActivityBinding
-22:class AdbPairingTutorialActivity : AppBarActivity() {
-24:    private lateinit var binding: AdbPairingTutorialActivityBinding
-32:        binding = AdbPairingTutorialActivityBinding.inflate(layoutInflater)
-85:        val channel = nm.getNotificationChannel(AdbPairingService.notificationChannel)
-105:        val intent = AdbPairingService.startIntent(this)
+ext/docs/adr/0003-autostart-posterior-al-reinicio.md
+197:por el AccessibilityService de `ext/app/`. Runtime recibirá el código mediante
+198:un contrato `PairingCodeProvider`, sin depender directamente del servicio de
+
+ext/docs/adr/0005-alcance-minimo-adb-y-lanzamiento-del-servidor.md
+125:4. Solicitar el código de seis dígitos mediante `PairingCodeProvider`.
+126:   El proveedor utilizará la captura automática del `AccessibilityService`
+155:- `AccessibilityService`: `ext/app/`.
+160:El runtime recibirá el código mediante el contrato `PairingCodeProvider`,
+161:sin depender directamente del AccessibilityService ni de clases de interfaz.
+355:- Declaración del `AccessibilityService` propio para capturar el código de
+439:   `PairingCodeProvider`, que utilizará captura automática de la aplicación
+520:`AdbPairingClient`, el pairing Wireless automático, `AccessibilityService`
+521:en `ext/app/` y la obtención del código mediante `PairingCodeProvider`.
+563:- El pairing Wireless será automático mediante `AccessibilityService`,
+
+ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/adb/SocketAdbWirelessTlsTransportAuthenticator.java
+194:                        "ADB_PAIRING_REQUIRED",
+259:            if (normalized.contains("CERTIFICATE_UNKNOWN")
+260:                    || normalized.contains("SSLV3_ALERT")) {
+
+ext/docs/adr/0004-contratos-de-inicio-y-arquitectura-adb.md
+103:interacción mediante PairingCodeProvider también deberá estar acotada y
+177:- AccessibilityService: pertenece a `ext/app/`; captura el código y no
+208:AccessibilityService de `ext/app/`; la introducción manual será solo fallback.
+209:Runtime recibirá el código mediante el contrato `PairingCodeProvider`,
+260:La operación solicitará el código mediante `PairingCodeProvider` y continuará
+
+ext/docs/adr/0006-resiliencia-de-capacidades-opcionales.md
+206:| `NetworkShizukuStartOperationTest` | Inicio TCP sin NSD, resultado estructurado sin transportes, confirmación Binder, autenticación, cierre de conexión y cancelación |
+
+ext/runtime/src/main/java/dev/dspaula/ext/runtime/start/ShizukuStartOperation.java
+33: * The runtime obtains the pairing code through PairingCodeProvider; the
+34: * application may provide automatic AccessibilityService capture or manual
 
 manager/src/main/java/moe/shizuku/manager/adb/WirelessAdbUnpairAccessibilityService.kt
 3:import android.accessibilityservice.AccessibilityService
 19:class WirelessAdbUnpairAccessibilityService : AccessibilityService() {
 150:                WirelessAdbUnpairAccessibilityService::class.java
 
-manager/src/main/java/moe/shizuku/manager/adb/AdbPairingClient.kt
-175:class AdbPairingClient(private val host: String, private val port: Int, private val pairCode: String, private val key: AdbKey) : Closeable {
+manager/src/main/java/moe/shizuku/manager/adb/ManagerAdbIdentity.kt
+9:object ManagerAdbIdentity {
 
 manager/src/main/java/moe/shizuku/manager/adb/AdbPairingService.kt
-29:class AdbPairingService : Service() {
-35:        private const val tag = "AdbPairingService"
-48:            return Intent(context, AdbPairingService::class.java).setAction(startAction)
-52:            return Intent(context, AdbPairingService::class.java).setAction(stopAction)
-56:            return Intent(context, AdbPairingService::class.java).setAction(replyAction).putExtra(portKey, port)
-66:    private var activeClient: AdbPairingClient? = null
-199:            var client: AdbPairingClient? = null
-204:                val pairingClient = AdbPairingClient("127.0.0.1", port, code, key)
-241:            AdbPairingState.setPaired(true)
+201:                val key = moe.shizuku.manager.adb.ManagerAdbIdentity.key
 
-manager/src/main/java/moe/shizuku/manager/adb/AdbPairingState.kt
-8:object AdbPairingState {
+ext/runtime/src/main/java/dev/dspaula/ext/runtime/ShizukuRuntimeFactory.java
+16:import dev.dspaula.ext.runtime.start.NetworkShizukuStartOperation;
+96:                new NetworkShizukuStartOperation(
+
+manager/src/main/java/moe/shizuku/manager/receiver/BootCompleteReceiver.kt
+70:                    val key = moe.shizuku.manager.adb.ManagerAdbIdentity.key
+
+manager/src/main/java/moe/shizuku/manager/ShizukuApplication.kt
+2:import dev.dspaula.ext.app.ExtAppComposition
+3:import moe.shizuku.manager.adb.ManagerAdbIdentity
+21:        get() = ExtAppComposition.createWorkManagerConfiguration(this)
+49:        ExtAppComposition.getInstance(this).initialize(ManagerAdbIdentity.key)
+
+manager/src/main/java/moe/shizuku/manager/starter/StarterActivity.kt
+16:import dev.dspaula.ext.app.ExtAppComposition
+45:        ExtAppComposition.getInstance(this)
+175:                moe.shizuku.manager.adb.ManagerAdbIdentity.key
+
+ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest.java
+38:public class NetworkShizukuStartOperationTest {
+86:        NetworkShizukuStartOperation operation =
+87:                new NetworkShizukuStartOperation(
+148:        NetworkShizukuStartOperation operation =
+149:                new NetworkShizukuStartOperation(
+191:        NetworkShizukuStartOperation operation = createOperation(
+214:        NetworkShizukuStartOperation operation = createOperation(
+234:        NetworkShizukuStartOperation operation = createOperation(
+256:        NetworkShizukuStartOperation operation = createOperation(
+282:        NetworkShizukuStartOperation operation = createOperation(
+313:        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+347:        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+395:        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+429:        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+464:        NetworkShizukuStartOperation operation = new NetworkShizukuStartOperation(
+531:    private static NetworkShizukuStartOperation createOperation(
+567:        return new NetworkShizukuStartOperation(
+
+ext/app/src/main/java/dev/dspaula/ext/app/ExtAppComposition.java
+23:public final class ExtAppComposition {
+28:    private static volatile ExtAppComposition instance;
+40:    private ExtAppComposition(Context context) {
+57:    public static ExtAppComposition getInstance(Context context) {
+58:        ExtAppComposition current = instance;
+60:            synchronized (ExtAppComposition.class) {
+63:                    current = new ExtAppComposition(context);
+165:                    "ExtAppComposition.initialize() has not been called"
+171:    public synchronized ShizukuRuntime getRuntime() {
 
 manager/src/main/java/moe/shizuku/manager/home/ShizukuStopAction.kt
-8:import moe.shizuku.manager.adb.AdbPairingState
+6:import dev.dspaula.ext.app.ExtAppComposition
+31:        val controller = ExtAppComposition.getInstance(context).getAutostartController()
+
+ext/app/src/main/java/dev/dspaula/ext/app/AutostartBootReceiver.java
+18:                ExtAppComposition.getInstance(context)
 
 manager/src/main/java/moe/shizuku/manager/home/AdbPairDialogFragment.kt
-32:import moe.shizuku.manager.adb.AdbPairingState
-146:                    is AdbPairingProtocolException -> {
-182:    private var activeClient: AdbPairingClient? = null
-194:            var client: AdbPairingClient? = null
-204:                val pairingClient = AdbPairingClient("127.0.0.1", port, password, key)
-215:                    AdbPairingState.setPaired(true)
-218:                    _result.postValue(AdbPairingProtocolException())
+197:                    moe.shizuku.manager.adb.ManagerAdbIdentity.key
 
 manager/src/main/java/moe/shizuku/manager/home/HomeActivity.kt
-21:import moe.shizuku.manager.adb.AdbPairingState
-64:            if (key == AdbPairingState.KEY_PAIRED) {
+37:import dev.dspaula.ext.app.ExtAppComposition
+145:            val composition = ExtAppComposition.getInstance(this)
+151:            val operation = composition.getRuntime().getStartOperation()
+
+manager/src/main/java/moe/shizuku/manager/settings/SettingsFragment.kt
+17:import dev.dspaula.ext.app.ExtAppComposition
+62:        val autostartController = ExtAppComposition.getInstance(context).getAutostartController()
+
+ext/app/src/test/java/dev/dspaula/ext/app/ExtAppCompositionTest.java
+19:public class ExtAppCompositionTest {
+25:        ExtAppComposition first = ExtAppComposition.getInstance(context);
+26:        ExtAppComposition second = ExtAppComposition.getInstance(context);
+31:                ExtAppComposition.createWorkManagerConfiguration(context);
+38:                first::getRuntime
 
 manager/src/main/java/moe/shizuku/manager/home/StartWirelessAdbViewHolder.kt
 3:import moe.shizuku.manager.adb.WirelessAdbUnpairAccessibilityService
-22:import moe.shizuku.manager.adb.AdbPairingTutorialActivity
 73:                    if (!WirelessAdbUnpairAccessibilityService.isEnabled(context)) {
 96:                        WirelessAdbUnpairAccessibilityService.requestNavigation(context)
 133:                        WirelessAdbUnpairAccessibilityService.cancelNavigation(
-202:            context.startActivity(Intent(context, AdbPairingTutorialActivity::class.java))
 
-manager/src/main/java/moe/shizuku/manager/home/HomeAdapter.kt
-4:import moe.shizuku.manager.adb.AdbPairingState
-72:                    WirelessAdbUiState(running, AdbPairingState.isPaired()),
+manager/src/main/java/moe/shizuku/manager/utils/AppIconCache.kt
+38:        val maxMemory = Runtime.getRuntime().maxMemory() / 1024
+44:            Runtime.getRuntime().availableProcessors()
 
 manager/src/main/AndroidManifest.xml
-95:            android:name=".adb.AdbPairingTutorialActivity"
-150:            android:name=".adb.AdbPairingService"
 175:            android:name=".adb.WirelessAdbUnpairAccessibilityService"
 180:                <action android:name="android.accessibilityservice.AccessibilityService" />
-
-
-===== TESTS EXISTENTES =====
-ext/app/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/app/AndroidAutostartComponentControllerTest.class
-ext/app/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/app/AutostartBootReceiverTest.class
-ext/app/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/app/ExtAppCompositionTest.class
-ext/app/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.app.AndroidAutostartComponentControllerTest.html
-ext/app/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.app.AutostartBootReceiverTest.html
-ext/app/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.app.ExtAppCompositionTest.html
-ext/app/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.app.AndroidAutostartComponentControllerTest.xml
-ext/app/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.app.AutostartBootReceiverTest.xml
-ext/app/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.app.ExtAppCompositionTest.xml
-ext/app/src/test/java/dev/dspaula/ext/app/AndroidAutostartComponentControllerTest.java
-ext/app/src/test/java/dev/dspaula/ext/app/AutostartBootReceiverTest.java
-ext/app/src/test/java/dev/dspaula/ext/app/ExtAppCompositionTest.java
-ext/core/build/classes/java/test/dev/dspaula/ext/core/feature/ExtFeatureTest$TestFeature.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/feature/ExtFeatureTest.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/feature/FeatureDescriptorTest.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/feature/FeatureStateTest.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/result/OperationErrorTest.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/result/OperationResultTest.class
-ext/core/build/classes/java/test/dev/dspaula/ext/core/start/StartResultTest.class
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.feature.ExtFeatureTest.html
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.feature.FeatureDescriptorTest.html
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.feature.FeatureStateTest.html
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.result.OperationErrorTest.html
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.result.OperationResultTest.html
-ext/core/build/reports/tests/test/classes/dev.dspaula.ext.core.start.StartResultTest.html
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.feature.ExtFeatureTest.xml
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.feature.FeatureDescriptorTest.xml
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.feature.FeatureStateTest.xml
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.result.OperationErrorTest.xml
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.result.OperationResultTest.xml
-ext/core/build/test-results/test/TEST-dev.dspaula.ext.core.start.StartResultTest.xml
-ext/core/src/test/java/dev/dspaula/ext/core/feature/ExtFeatureTest.java
-ext/core/src/test/java/dev/dspaula/ext/core/feature/FeatureDescriptorTest.java
-ext/core/src/test/java/dev/dspaula/ext/core/feature/FeatureStateTest.java
-ext/core/src/test/java/dev/dspaula/ext/core/result/OperationErrorTest.java
-ext/core/src/test/java/dev/dspaula/ext/core/result/OperationResultTest.java
-ext/core/src/test/java/dev/dspaula/ext/core/start/StartResultTest.java
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartControllerTest$FakeComponentController.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartControllerTest$FakePreferences.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartControllerTest$FakeScheduler.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartControllerTest.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartExecutionGateTest.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartWorkerIntegrationTest.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/AutostartWorkerTest.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/SharedPreferencesAutostartPreferencesTest.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/WorkManagerAutostartSchedulerTest$TestWorker.class
-ext/features/autostart/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/autostart/WorkManagerAutostartSchedulerTest.class
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.AutostartControllerTest.html
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.AutostartExecutionGateTest.html
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.AutostartWorkerIntegrationTest.html
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.AutostartWorkerTest.html
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.SharedPreferencesAutostartPreferencesTest.html
-ext/features/autostart/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.autostart.WorkManagerAutostartSchedulerTest.html
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.AutostartControllerTest.xml
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.AutostartExecutionGateTest.xml
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.AutostartWorkerIntegrationTest.xml
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.AutostartWorkerTest.xml
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.SharedPreferencesAutostartPreferencesTest.xml
-ext/features/autostart/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.autostart.WorkManagerAutostartSchedulerTest.xml
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/AutostartControllerTest.java
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/AutostartExecutionGateTest.java
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/AutostartWorkerIntegrationTest.java
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/AutostartWorkerTest.java
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/SharedPreferencesAutostartPreferencesTest.java
-ext/features/autostart/src/test/java/dev/dspaula/ext/features/autostart/WorkManagerAutostartSchedulerTest.java
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/AndroidNetworkAvailabilityTest.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryLegacyTest.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryModernTest.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryTest$ContextWithoutNsd.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryTest.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest$1.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest$FakeAvailability.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest$FakeMdns.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest$FakePreferences.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest$FakeProbe.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/NetworkTransportSelectorTest.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/TcpAuthenticationRecorderTest$FakeNetworkPreferences.class
-ext/features/network/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/features/network/TcpAuthenticationRecorderTest.class
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.AndroidNetworkAvailabilityTest.html
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryLegacyTest.html
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryModernTest.html
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryTest.html
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.NetworkTransportSelectorTest.html
-ext/features/network/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.features.network.TcpAuthenticationRecorderTest.html
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.AndroidNetworkAvailabilityTest.xml
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryLegacyTest.xml
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryModernTest.xml
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.AndroidNsdMdnsDiscoveryTest.xml
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.NetworkTransportSelectorTest.xml
-ext/features/network/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.features.network.TcpAuthenticationRecorderTest.xml
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/AndroidNetworkAvailabilityTest.java
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryLegacyTest.java
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryModernTest.java
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/AndroidNsdMdnsDiscoveryTest.java
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/NetworkTransportSelectorTest.java
-ext/features/network/src/test/java/dev/dspaula/ext/features/network/TcpAuthenticationRecorderTest.java
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/registry/FeatureRegistryTest$TestFeature.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/registry/FeatureRegistryTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/ShizukuRuntimeTest$FakeShizukuClient.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/ShizukuRuntimeTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$1.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$2.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$3.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$4.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$5.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$6.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$7.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$FakeShizukuApi.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$RecordingListener.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/DefaultAdbServerLauncherTest$FakeConnection.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/DefaultAdbServerLauncherTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/identity/AdbPublicKeyEncoderTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/protocol/AdbMessageTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/protocol/AdbPacketStreamTest$1.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/protocol/AdbPacketStreamTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/protocol/AdbStreamClientTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/SocketAdbTransportAuthenticatorTest$TestIdentity.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/adb/SocketAdbTransportAuthenticatorTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/AndroidWirelessDebuggingPreparerTest$FakeSettings.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/AndroidWirelessDebuggingPreparerTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$10.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$1.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$2.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$3.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$4.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$5.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$6.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$7.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$8.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$9.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$ContextWithoutNsd.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$FakeClient.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$FakeConnection.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest$FakeLauncher.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest$1.class
-ext/runtime/build/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/registry/FeatureRegistryTest$TestFeature.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/registry/FeatureRegistryTest.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$1.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$2.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$3.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$4.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$5.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$6.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$7.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$FakeShizukuApi.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest$RecordingListener.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest$1.class
-ext/runtime/build/intermediates/javac/releaseUnitTest/compileReleaseUnitTestJavaWithJavac/classes/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest.class
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.registry.FeatureRegistryTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.ShizukuRuntimeTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.shizuku.ShizukuClientImplTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.DefaultAdbServerLauncherTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.identity.AdbPublicKeyEncoderTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.protocol.AdbMessageTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketStreamTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.protocol.AdbStreamClientTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.adb.SocketAdbTransportAuthenticatorTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.AndroidWirelessDebuggingPreparerTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.NetworkShizukuStartOperationTest.html
-ext/runtime/build/reports/tests/testDebugUnitTest/classes/dev.dspaula.ext.runtime.start.ShizukuStartOperationTest.html
-ext/runtime/build/reports/tests/testReleaseUnitTest/classes/dev.dspaula.ext.runtime.registry.FeatureRegistryTest.html
-ext/runtime/build/reports/tests/testReleaseUnitTest/classes/dev.dspaula.ext.runtime.shizuku.ShizukuClientImplTest.html
-ext/runtime/build/reports/tests/testReleaseUnitTest/classes/dev.dspaula.ext.runtime.start.ShizukuStartOperationTest.html
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.registry.FeatureRegistryTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.ShizukuRuntimeTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.shizuku.ShizukuClientImplTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.DefaultAdbServerLauncherTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.identity.AdbPublicKeyEncoderTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.protocol.AdbMessageTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.protocol.AdbPacketStreamTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.protocol.AdbStreamClientTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.adb.SocketAdbTransportAuthenticatorTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.AndroidWirelessDebuggingPreparerTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.NetworkShizukuStartOperationTest.xml
-ext/runtime/build/test-results/testDebugUnitTest/TEST-dev.dspaula.ext.runtime.start.ShizukuStartOperationTest.xml
-ext/runtime/build/test-results/testReleaseUnitTest/TEST-dev.dspaula.ext.runtime.registry.FeatureRegistryTest.xml
-ext/runtime/build/test-results/testReleaseUnitTest/TEST-dev.dspaula.ext.runtime.shizuku.ShizukuClientImplTest.xml
-ext/runtime/build/test-results/testReleaseUnitTest/TEST-dev.dspaula.ext.runtime.start.ShizukuStartOperationTest.xml
-ext/runtime/build/tmp/compileDebugUnitTestJavaWithJavac/compileTransaction/stash-dir/AdbIdentityTest$MemoryAdbKeyStore.class.uniqueId0
-ext/runtime/build/tmp/compileDebugUnitTestJavaWithJavac/compileTransaction/stash-dir/AdbIdentityTest.class.uniqueId1
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/registry/FeatureRegistryTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/ShizukuRuntimeTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/shizuku/ShizukuClientImplTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/DefaultAdbServerLauncherTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/identity/AdbPublicKeyEncoderTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/protocol/AdbMessageTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/protocol/AdbPacketStreamTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/protocol/AdbStreamClientTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/adb/SocketAdbTransportAuthenticatorTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/AndroidWirelessDebuggingPreparerTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/NetworkShizukuStartOperationTest.java
-ext/runtime/src/test/java/dev/dspaula/ext/runtime/start/ShizukuStartOperationTest.java
-manager/src/androidTest/java/moe/shizuku/manager/adb/AdbKeyTest.kt
-manager/src/androidTest/java/moe/shizuku/manager/ExtAppInitializationTest.java
-    ~/An/Shizuku_Molules    ext-experimental !27 ?13  
+    ~/An/Shizuku_Molules    ext-experimental !27 ?13 
